@@ -1,0 +1,22 @@
+# Secrets never go in Git
+.env
+.env.*
+!.env.example
+
+# OS and editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Build output
+dist/
+build/
+out/
+coverage/
+
+# Node
+node_modules/
+
+# Icon is drawn by scripts/make-icon.js at build time
+assets/generated/

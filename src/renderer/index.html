@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="en-GB">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' file: data: blob: https://cards.scryfall.io https://*.scryfall.io https://assets.tcgdex.net; media-src 'self' blob: mediastream:; connect-src 'none'"
+    />
+    <title>Magic Card Binder</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">Magic Card Binder</div>
+      <nav class="tabs" role="tablist">
+        <button class="tab active" data-view="cards" role="tab">My cards</button>
+        <button class="tab" data-view="add" role="tab">Add cards</button>
+        <button class="tab" data-view="values" role="tab">Values</button>
+      </nav>
+      <div class="topbar-total">
+        <div class="label">Collection value (estimate)</div>
+        <div class="value" id="top-total">£0.00</div>
+      </div>
+    </header>
+
+    <div class="pricebar">
+      <span id="price-note"></span>
+      <span class="spacer"></span>
+      <span id="price-updated"></span>
+      <button id="btn-refresh" class="btn">Refresh prices</button>
+      <button id="btn-export" class="btn">Export to spreadsheet</button>
+    </div>
+
+    <div id="message" class="message hidden" role="status"></div>
+
+    <!-- My cards -->
+    <main id="view-cards" class="view">
+      <div class="filters">
+        <input id="f-text" type="search" placeholder="Search my cards…" />
+        <select id="f-game">
+          <option value="">Magic and Pokémon</option>
+          <option value="mtg">Magic only</option>
+          <option value="pokemon">Pokémon only</option>
+        </select>
+        <select id="f-colour"><option value="">All colours and types</option></select>
+        <select id="f-set"><option value="">All sets</option></select>
+        <select id="f-location"><option value="">All decks and binders</option></select>
+        <select id="f-sort">
+          <option value="price-desc">Price: highest first</option>
+          <option value="price-asc">Price: lowest first</option>
+          <option value="name">Name</option>
+          <option value="newest">Recently added</option>
+        </select>
+      </div>
+      <div id="cards-count" class="muted"></div>
+      <div id="card-grid" class="card-grid"></div>
+      <div id="cards-empty" class="empty hidden">
+        <p>Your binder is empty.</p>
+        <button class="btn primary big" data-goto="add">Add your first card</button>
+      </div>
+    </main>
+
+    <!-- Add cards -->
+    <main id="view-add" class="view hidden">
+      <div class="game-picker" role="radiogroup" aria-label="Which game">
+        <span class="game-picker-label">Which cards?</span>
+        <button class="game-option" data-game="mtg" role="radio">Magic</button>
+        <button class="game-option" data-game="pokemon" role="radio">Pokémon</button>
+      </div>
+      <div class="add-choices">
+        <button class="choice" id="choose-camera">
+          <span class="choice-icon">📷</span>
+          <span class="choice-title">Take a picture</span>
+          <span class="choice-sub">Use your computer's camera</span>
+        </button>
+        <button class="choice" id="choose-upload">
+          <span class="choice-icon">🖼️</span>
+          <span class="choice-title">Upload photos</span>
+          <span class="choice-sub">One or more pictures of cards</span>
+        </button>
+        <button class="choice" id="choose-type">
+          <span class="choice-icon">⌨️</span>
+          <span class="choice-title">Type the name</span>
+          <span class="choice-sub">Search for a card</span>
+        </button>
+        <input id="file-input" type="file" accept="image/*" multiple class="hidden" />
+      </div>
+
+      <section id="panel-type" class="panel hidden">
+        <h2>Type the card's name</h2>
+        <div class="autocomplete">
+          <input id="type-input" type="search" placeholder="e.g. Lightning Bolt" autocomplete="off" />
+          <ul id="type-suggestions" class="suggestions hidden"></ul>
+        </div>
+      </section>
+
+      <section id="panel-camera" class="panel hidden">
+        <h2>Hold the card inside the frame</h2>
+        <p class="muted">Good light, no glare, and the whole card inside the outline works best.</p>
+        <div class="camera-wrap">
+          <video id="camera-video" autoplay playsinline muted></video>
+          <div class="camera-guide"></div>
+        </div>
+        <div class="row">
+          <select id="camera-select" class="hidden"></select>
+          <button id="btn-snap" class="btn primary big">Take picture</button>
+          <button id="btn-camera-stop" class="btn">Close camera</button>
+        </div>
+      </section>
+
+      <section id="panel-working" class="panel hidden">
+        <div class="spinner"></div>
+        <p id="working-text">Reading the card…</p>
+      </section>
+
+      <section id="panel-confirm" class="panel hidden">
+        <div id="queue-info" class="muted"></div>
+        <div class="confirm">
+          <div class="confirm-images">
+            <img id="confirm-image" class="card-image large" alt="" />
+            <div id="confirm-photo-wrap" class="hidden">
+              <div class="muted small">Your photo</div>
+              <img id="confirm-photo" class="photo-thumb" alt="Your photo" />
+            </div>
+          </div>
+          <div class="confirm-side">
+            <h2 id="confirm-title"></h2>
+            <p id="confirm-read" class="muted"></p>
+
+            <div id="candidates" class="candidates hidden"></div>
+
+            <div id="not-found" class="hidden">
+              <p>Type the name instead and I'll find it:</p>
+              <div class="autocomplete">
+                <input id="retry-input" type="search" autocomplete="off" />
+                <ul id="retry-suggestions" class="suggestions hidden"></ul>
+              </div>
+            </div>
+
+            <form id="card-form" class="card-form hidden">
+              <label>Printing
+                <select id="c-printing"></select>
+              </label>
+              <div class="form-row">
+                <label>How many
+                  <input id="c-quantity" type="number" min="1" max="999" value="1" />
+                </label>
+                <label class="check">
+                  <input id="c-foil" type="checkbox" /> <span id="c-foil-label">Foil</span>
+                </label>
+              </div>
+              <div class="form-row">
+                <label>Condition <select id="c-condition"></select></label>
+                <label>Language <select id="c-language"></select></label>
+              </div>
+              <label>Deck or binder
+                <select id="c-location"></select>
+              </label>
+              <div id="c-price" class="price-preview"></div>
+              <div class="row">
+                <button type="submit" class="btn primary big">Save to my collection</button>
+                <button type="button" id="btn-wrong" class="btn">Not this card</button>
+              </div>
+            </form>
+            <div class="row">
+              <button type="button" id="btn-skip" class="btn subtle hidden">Skip this photo</button>
+              <button type="button" id="btn-cancel-add" class="btn subtle">Cancel</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Values -->
+    <main id="view-values" class="view hidden">
+      <section class="values-summary">
+        <div>
+          <div class="label">Total value (estimate)</div>
+          <div class="big-number" id="v-total"></div>
+          <div class="muted" id="v-sub"></div>
+        </div>
+      </section>
+      <h2>Most valuable cards</h2>
+      <div id="v-top" class="top-strip"></div>
+      <h2>Decks and binders</h2>
+      <table class="locations">
+        <thead>
+          <tr><th>Name</th><th>Cards</th><th>Value (estimate)</th><th></th></tr>
+        </thead>
+        <tbody id="v-locations"></tbody>
+      </table>
+      <form id="new-location-form" class="row">
+        <input id="new-location" placeholder="New deck or binder name" maxlength="60" />
+        <button class="btn" type="submit">Add deck or binder</button>
+      </form>
+    </main>
+
+    <footer class="footer">Magic card details, pictures and prices from Scryfall. Pokémon card details, pictures and Cardmarket prices from TCGdex. Prices are estimates, not offers to buy or sell.</footer>
+
+    <!-- Edit a card -->
+    <dialog id="edit-dialog">
+      <form method="dialog" class="edit">
+        <img id="e-image" class="card-image large" alt="" />
+        <div class="edit-side">
+          <h2 id="e-name"></h2>
+          <p id="e-printing" class="muted"></p>
+          <p id="e-price" class="price-preview"></p>
+          <div class="form-row">
+            <label>How many <input id="e-quantity" type="number" min="1" max="999" /></label>
+            <label class="check"><input id="e-foil" type="checkbox" /> <span id="e-foil-label">Foil</span></label>
+          </div>
+          <div class="form-row">
+            <label>Condition <select id="e-condition"></select></label>
+            <label>Language <select id="e-language"></select></label>
+          </div>
+          <label>Deck or binder <select id="e-location"></select></label>
+          <div id="e-photo-wrap" class="hidden">
+            <div class="muted small">Your photo</div>
+            <img id="e-photo" class="photo-thumb" alt="Your photo" />
+          </div>
+          <div class="row">
+            <button value="save" class="btn primary">Save changes</button>
+            <button value="cancel" class="btn" formnovalidate>Close</button>
+            <span class="spacer"></span>
+            <button type="button" id="e-scryfall" class="btn subtle">View on Scryfall</button>
+            <button type="button" id="e-remove" class="btn danger">Remove</button>
+          </div>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- Same card already saved -->
+    <dialog id="dup-dialog">
+      <form method="dialog" class="dup">
+        <img id="d-image" class="card-image" alt="" />
+        <div>
+          <h2>You already have this card</h2>
+          <p id="d-text"></p>
+          <div class="row">
+            <button value="increase" class="btn primary" id="d-increase">Increase quantity</button>
+            <button value="cancel" class="btn">Cancel</button>
+          </div>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- Simple yes/no and text prompts -->
+    <dialog id="ask-dialog">
+      <form method="dialog" class="ask">
+        <p id="ask-text"></p>
+        <input id="ask-input" class="hidden" maxlength="60" />
+        <div class="row">
+          <button value="ok" class="btn primary" id="ask-ok">OK</button>
+          <button value="cancel" class="btn">Cancel</button>
+        </div>
+      </form>
+    </dialog>
+
+    <script src="../shared/logic.js"></script>
+    <script src="app.js"></script>
+  </body>
+</html>

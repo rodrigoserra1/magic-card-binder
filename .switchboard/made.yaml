@@ -1,0 +1,34 @@
+apiVersion: switchboard/v1
+kind: Made
+spec:
+  outside:
+    - id: connection-1
+      name: Scryfall
+      description: Magic card details and prices
+      status: ready
+      address: api.scryfall.com
+    - id: connection-2
+      name: Scryfall card pictures
+      description: Official Magic card pictures
+      status: ready
+      address: cards.scryfall.io
+    - id: connection-3
+      name: Scryfall website
+      description: A Magic card's page, opened in your web browser when you press View on Scryfall
+      status: ready
+      address: scryfall.com
+    - id: connection-4
+      name: TCGdex
+      description: Pokémon card details and Cardmarket prices
+      status: ready
+      address: api.tcgdex.net
+    - id: connection-5
+      name: TCGdex card pictures
+      description: Official Pokémon card pictures
+      status: ready
+      address: assets.tcgdex.net
+    - id: connection-6
+      name: Frankfurter exchange rates
+      description: Euro to pound rate
+      status: ready
+      address: api.frankfurter.dev

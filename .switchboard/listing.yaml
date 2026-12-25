@@ -1,0 +1,33 @@
+apiVersion: switchboard/v1
+kind: Listing
+spec:
+  name: Magic Card Binder
+  summary: "Keep track of your Magic: The Gathering and Pokémon cards on your Windows PC and see roughly what they're worth in pounds."
+  about: Add cards by holding them up to your camera, uploading photos or typing the name, and check the match before anything is saved. The app shows large card pictures, estimated prices in pounds and what each deck or binder is worth. Your collection stays on your computer and still opens without internet, using the last saved prices.
+  audience: "People who collect Magic: The Gathering or Pokémon cards and want a simple list of what they own and its rough value."
+  category: fun
+  tags:
+    - magic-the-gathering
+    - pokemon
+    - trading-cards
+    - card-collection
+    - card-prices
+    - deck-tracker
+    - scryfall
+  features:
+    - Add a card by taking a picture with your computer's camera
+    - Upload one or more photos of cards and go through them one by one
+    - Type a card's name and pick the exact set and number
+    - The card name, set and number are read from the photo on your own computer, with no paid service
+    - See the best match with its official picture, or a few possible matches when the app isn't sure, and confirm before saving
+    - Save quantity, condition, language, foil (or reverse holo for Pokémon) and which deck or binder each card is in
+    - Get offered to increase the quantity when you add a card you already have
+    - Estimated prices in pounds, converted from euros, with the date they were last updated and a Refresh prices button
+    - See the total value, your most valuable cards and the value of each deck or binder
+    - Search, filter by game, colour or Pokémon type, set or deck, and sort by price
+    - Export your whole collection to a spreadsheet file that opens in Excel
+    - Works without internet using the last saved prices
+  needs:
+    - A Windows PC
+    - An internet connection to find new cards and update prices
+    - A webcam if you want to add cards with the camera

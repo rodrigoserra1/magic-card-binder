@@ -1,0 +1,23 @@
+{
+  "name": "magic-card-binder",
+  "productName": "Magic Card Binder",
+  "version": "0.1.0",
+  "description": "Keep track of your Magic: The Gathering cards and what they're worth.",
+  "main": "src/main/main.js",
+  "private": true,
+  "license": "UNLICENSED",
+  "scripts": {
+    "icon": "node scripts/make-icon.js",
+    "start": "node scripts/make-icon.js && electron .",
+    "test": "node --test tests/*.test.js",
+    "package": "node scripts/make-icon.js && node scripts/package.js"
+  },
+  "dependencies": {
+    "@tesseract.js-data/eng": "^1.0.0",
+    "tesseract.js": "^6.0.1"
+  },
+  "devDependencies": {
+    "@electron/packager": "^18.3.6",
+    "electron": "^39.0.0"
+  }
+}

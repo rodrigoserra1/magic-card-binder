@@ -1,0 +1,421 @@
+'use strict';
+
+const { app, BrowserWindow, ipcMain, dialog, shell, session, Menu } = require('electron');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { pathToFileURL } = require('url');
+
+const L = require('../shared/logic.js');
+const scryfall = require('./scryfall.js');
+const pokemon = require('./pokemon.js');
+const ocr = require('./ocr.js');
+const { Store } = require('./store.js');
+
+const APP_NAME = 'Magic Card Binder';
+// Always the same folder under %APPDATA%, whatever the version.
+app.setName(APP_NAME);
+app.setPath('userData', path.join(app.getPath('appData'), APP_NAME));
+
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) app.quit();
+
+let store;
+let win;
+const DAY = 24 * 60 * 60 * 1000;
+
+// ---------- Window ----------
+
+function iconPath() {
+  const p = path.join(__dirname, '..', '..', 'assets', 'generated', 'icon.ico');
+  return fs.existsSync(p) ? p : undefined;
+}
+
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1400,
+    height: 920,
+    minWidth: 1000,
+    minHeight: 700,
+    title: APP_NAME,
+    icon: iconPath(),
+    backgroundColor: '#17141f',
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
+  // Links open in the normal browser, never inside the app.
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith('https://scryfall.com/')) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  win.webContents.on('will-navigate', (e) => e.preventDefault());
+  win.on('closed', () => {
+    win = null;
+  });
+}
+
+app.on('second-instance', () => {
+  if (win) {
+    if (win.isMinimized()) win.restore();
+    win.focus();
+  }
+});
+
+app.whenReady().then(() => {
+  if (!gotLock) return;
+  Menu.setApplicationMenu(null);
+  // Allow the camera for our own window only.
+  session.defaultSession.setPermissionRequestHandler((wc, permission, cb) => cb(permission === 'media'));
+  session.defaultSession.setPermissionCheckHandler((wc, permission) => permission === 'media');
+
+  store = new Store(app.getPath('userData'));
+  createWindow();
+  // Prices change once a day at Scryfall; refresh quietly if ours are older than that.
+  const last = Date.parse(store.data.pricesUpdatedAt || 0) || 0;
+  if (store.data.entries.length && Date.now() - last > DAY) {
+    refreshPrices()
+      .then(() => win && win.webContents.send('state-changed'))
+      .catch(() => {});
+  }
+});
+
+// Closing the window closes the whole program.
+app.on('window-all-closed', () => app.quit());
+app.on('before-quit', () => {
+  ocr.shutdown();
+});
+
+// ---------- Helpers ----------
+
+function rate() {
+  return store.data.eurToGbp || L.DEFAULT_EUR_TO_GBP;
+}
+
+function imageFileUrl(entry) {
+  if (entry.imageFile) {
+    const p = path.join(store.imagesDir, entry.imageFile);
+    if (fs.existsSync(p)) return pathToFileURL(p).href;
+  }
+  return entry.imageUrl || '';
+}
+
+function photoFileUrl(entry) {
+  if (!entry.photoFile) return '';
+  const p = path.join(store.photosDir, entry.photoFile);
+  return fs.existsSync(p) ? pathToFileURL(p).href : '';
+}
+
+function getState() {
+  const d = store.data;
+  return {
+    entries: d.entries.map((e) => ({ ...e, localImage: imageFileUrl(e), localPhoto: photoFileUrl(e) })),
+    locations: d.locations,
+    rate: rate(),
+    rateIsDefault: !d.eurToGbp,
+    rateUpdatedAt: d.rateUpdatedAt,
+    pricesUpdatedAt: d.pricesUpdatedAt,
+  };
+}
+
+function safeFileName(id) {
+  return String(id).replace(/[^a-zA-Z0-9-]/g, '');
+}
+
+async function cacheImage(details) {
+  const file = L.gameOf(details) === 'pokemon'
+    ? 'pokemon-' + safeFileName(details.pokemonId) + '.webp'
+    : safeFileName(details.scryfallId) + '.jpg';
+  const p = path.join(store.imagesDir, file);
+  if (fs.existsSync(p)) return file;
+  if (!details.imageUrl) return null;
+  try {
+    fs.writeFileSync(p, await scryfall.downloadImage(details.imageUrl));
+    return file;
+  } catch {
+    return null;
+  }
+}
+
+function savePhoto(dataUrl) {
+  const m = /^data:image\/(png|jpe?g|webp);base64,(.+)$/.exec(dataUrl || '');
+  if (!m) return null;
+  const ext = m[1] === 'png' ? 'png' : m[1] === 'webp' ? 'webp' : 'jpg';
+  const file = new Date().toISOString().replace(/[:.]/g, '-') + '-' + crypto.randomBytes(3).toString('hex') + '.' + ext;
+  fs.writeFileSync(path.join(store.photosDir, file), Buffer.from(m[2], 'base64'));
+  return file;
+}
+
+function dataUrlToBuffer(dataUrl) {
+  const m = /^data:image\/\w+;base64,(.+)$/.exec(dataUrl || '');
+  return m ? Buffer.from(m[1], 'base64') : null;
+}
+
+async function updateRate() {
+  // European Central Bank reference rate, free and without sign-up.
+  try {
+    const res = await fetch('https://api.frankfurter.dev/v1/latest?base=EUR&symbols=GBP', {
+      headers: { 'User-Agent': 'MagicCardBinder/0.1', Accept: 'application/json' },
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!res.ok) return false;
+    const json = await res.json();
+    const r = json && json.rates && Number(json.rates.GBP);
+    if (r > 0.3 && r < 3) {
+      store.data.eurToGbp = r;
+      store.data.rateUpdatedAt = new Date().toISOString();
+      return true;
+    }
+  } catch {
+    /* keep the last saved rate */
+  }
+  return false;
+}
+
+let refreshing = null;
+function refreshPrices() {
+  if (refreshing) return refreshing;
+  refreshing = (async () => {
+    await updateRate();
+    const entries = store.data.entries;
+    const byKey = new Map();
+    // Magic: Scryfall, 75 cards per request.
+    const mtgIds = [...new Set(entries.filter((e) => L.gameOf(e) === 'mtg').map((e) => e.scryfallId))];
+    if (mtgIds.length) {
+      for (const c of await scryfall.collection(mtgIds)) {
+        const d = L.cardDetailsFromScryfall(c);
+        byKey.set(L.cardKey(d), d);
+      }
+    }
+    // Pokémon: TCGdex, one card at a time (it has no batch lookup), spaced out.
+    const pkIds = [...new Set(entries.filter((e) => L.gameOf(e) === 'pokemon').map((e) => e.pokemonId))];
+    for (const id of pkIds) {
+      const d = await pokemon.card(id);
+      if (d) byKey.set(L.cardKey(d), d);
+    }
+    const now = new Date().toISOString();
+    for (const e of entries) {
+      const fresh = byKey.get(L.cardKey(e));
+      if (!fresh) continue;
+      e.priceEur = fresh.priceEur;
+      e.priceEurFoil = fresh.priceEurFoil;
+      e.priceUpdatedAt = now;
+      if (!e.imageFile) e.imageFile = await cacheImage(fresh);
+    }
+    store.data.pricesUpdatedAt = now;
+    store.save();
+    return getState();
+  })();
+  refreshing.finally(() => {
+    refreshing = null;
+  }).catch(() => {});
+  return refreshing;
+}
+
+/** Turn thrown errors into a message the window can show. */
+function handle(channel, fn) {
+  ipcMain.handle(channel, async (event, ...args) => {
+    try {
+      return { ok: true, value: await fn(...args) };
+    } catch (err) {
+      console.error(channel, err);
+      return { ok: false, offline: err instanceof scryfall.OfflineError, error: err.message || String(err) };
+    }
+  });
+}
+
+// ---------- What the window can ask for ----------
+
+handle('state:get', () => getState());
+
+// Each lookup takes the game: 'mtg' (Scryfall) or 'pokemon' (TCGdex).
+
+handle('cards:autocomplete', (text, game) => (game === 'pokemon' ? pokemon.autocomplete(text) : scryfall.autocomplete(text)));
+
+handle('cards:named', async (name, game) => {
+  if (game === 'pokemon') {
+    const n = await pokemon.closestName(name);
+    return n ? { game: 'pokemon', name: n } : null;
+  }
+  const c = await scryfall.namedFuzzy(name);
+  return c ? L.cardDetailsFromScryfall(c) : null;
+});
+
+handle('cards:printings', async (name, game) =>
+  game === 'pokemon' ? pokemon.printings(name) : (await scryfall.printings(name)).map(L.cardDetailsFromScryfall));
+
+// Full details and price of one Pokémon printing (the printings list only has short details).
+handle('cards:details', (id) => pokemon.card(id));
+
+handle('cards:identify', async (images, game) => {
+  const texts = await ocr.readCard({
+    top: dataUrlToBuffer(images.top),
+    bottom: dataUrlToBuffer(images.bottom),
+    full: dataUrlToBuffer(images.full),
+  });
+  if (game === 'pokemon') {
+    const name = L.parsePokemonName(texts.top) || L.parsePokemonName(texts.full);
+    let num = L.parsePokemonNumber(texts.bottom);
+    if (!num.number) num = L.parsePokemonNumber(texts.full);
+    const read = { name, set: num.set, number: num.number, total: num.total };
+    const judged = await pokemon.identify(read);
+    return { read, confidence: judged.confidence, best: judged.best, candidates: judged.candidates };
+  }
+  const name = L.parseNameLine(texts.top) || L.parseNameLine(texts.full);
+  let sn = L.parseSetAndNumber(texts.bottom);
+  if (!sn.set || !sn.number) {
+    const fromFull = L.parseSetAndNumber(texts.full);
+    sn = { set: sn.set || fromFull.set, number: sn.number || fromFull.number };
+  }
+  const read = { name, set: sn.set, number: sn.number };
+
+  const byNumber = read.set && read.number ? await scryfall.bySetAndNumber(read.set, read.number) : null;
+  const byName = read.name ? await scryfall.namedFuzzy(read.name) : null;
+  const judged = L.judgeMatch(read, byNumber, byName);
+
+  // When unsure, gather a few possible cards to choose from.
+  const candidates = [];
+  const seen = new Set();
+  const addCandidate = (c) => {
+    if (c && !seen.has(c.name)) {
+      seen.add(c.name);
+      candidates.push(L.cardDetailsFromScryfall(c));
+    }
+  };
+  addCandidate(judged.best);
+  if (judged.confidence !== 'high') {
+    addCandidate(byName);
+    addCandidate(byNumber);
+    if (read.name) {
+      const names = await scryfall.autocomplete(read.name);
+      for (const n of names.slice(0, 5)) {
+        if (!seen.has(n)) addCandidate(await scryfall.namedFuzzy(n));
+      }
+    }
+  }
+  return {
+    read,
+    confidence: judged.confidence,
+    best: judged.best ? L.cardDetailsFromScryfall(judged.best) : null,
+    candidates,
+  };
+});
+
+handle('photos:save', (dataUrl) => savePhoto(dataUrl));
+
+handle('collection:findDuplicate', (draft) => {
+  const dup = L.findDuplicate(store.data.entries, draft);
+  return dup ? { ...dup, localImage: imageFileUrl(dup) } : null;
+});
+
+handle('collection:add', async (draft, increaseId) => {
+  if (increaseId) {
+    const e = store.data.entries.find((x) => x.id === increaseId);
+    if (!e) throw new Error('That card is no longer in your collection.');
+    e.quantity += Math.max(1, Number(draft.quantity) || 1);
+    if (draft.photoFile && !e.photoFile) e.photoFile = draft.photoFile;
+  } else {
+    const now = new Date().toISOString();
+    const game = L.gameOf(draft);
+    if (game === 'pokemon' ? !draft.pokemonId : !draft.scryfallId) throw new Error('Pick a printing first.');
+    const entry = {
+      id: crypto.randomUUID(),
+      game,
+      scryfallId: game === 'mtg' ? draft.scryfallId : undefined,
+      pokemonId: game === 'pokemon' ? draft.pokemonId : undefined,
+      name: draft.name,
+      set: draft.set,
+      setName: draft.setName,
+      setTotal: draft.setTotal || undefined,
+      collectorNumber: draft.collectorNumber,
+      rarity: draft.rarity,
+      colors: draft.colors || [],
+      typeLine: draft.typeLine || '',
+      imageUrl: draft.imageUrl,
+      scryfallUri: draft.scryfallUri || '',
+      priceEur: draft.priceEur,
+      priceEurFoil: draft.priceEurFoil,
+      priceUpdatedAt: now,
+      quantity: Math.max(1, Number(draft.quantity) || 1),
+      condition: draft.condition || L.CONDITIONS[0],
+      language: draft.language || 'English',
+      foil: !!draft.foil,
+      location: draft.location || store.data.locations[0],
+      photoFile: draft.photoFile || null,
+      imageFile: null,
+      addedAt: now,
+    };
+    entry.imageFile = await cacheImage(entry);
+    store.data.entries.push(entry);
+    if (entry.location && !store.data.locations.includes(entry.location)) store.data.locations.push(entry.location);
+    if (!store.data.pricesUpdatedAt) store.data.pricesUpdatedAt = now;
+  }
+  store.save();
+  return getState();
+});
+
+handle('collection:update', (id, changes) => {
+  const e = store.data.entries.find((x) => x.id === id);
+  if (!e) throw new Error('That card is no longer in your collection.');
+  const allowed = ['quantity', 'condition', 'language', 'foil', 'location'];
+  for (const k of allowed) if (k in changes) e[k] = changes[k];
+  e.quantity = Math.max(1, Number(e.quantity) || 1);
+  e.foil = !!e.foil;
+  if (e.location && !store.data.locations.includes(e.location)) store.data.locations.push(e.location);
+  // If the edit makes it identical to another entry, merge the two.
+  const dup = L.findDuplicate(store.data.entries, e);
+  if (dup) {
+    dup.quantity += e.quantity;
+    store.data.entries = store.data.entries.filter((x) => x !== e);
+  }
+  store.save();
+  return getState();
+});
+
+handle('collection:remove', (id) => {
+  store.data.entries = store.data.entries.filter((x) => x.id !== id);
+  store.save();
+  return getState();
+});
+
+handle('locations:add', (name) => {
+  const n = String(name || '').trim().slice(0, 60);
+  if (!n) throw new Error('Please type a name.');
+  if (!store.data.locations.includes(n)) store.data.locations.push(n);
+  store.save();
+  return getState();
+});
+
+handle('locations:remove', (name) => {
+  if (store.data.entries.some((e) => e.location === name)) throw new Error('Move the cards out of "' + name + '" first.');
+  store.data.locations = store.data.locations.filter((l) => l !== name);
+  if (store.data.locations.length === 0) store.data.locations = ['Binder'];
+  store.save();
+  return getState();
+});
+
+handle('prices:refresh', () => refreshPrices());
+
+handle('export:csv', async () => {
+  const day = new Date().toISOString().slice(0, 10);
+  const { canceled, filePath } = await dialog.showSaveDialog(win, {
+    title: 'Export my collection',
+    defaultPath: path.join(app.getPath('documents'), 'Magic Card Binder ' + day + '.csv'),
+    filters: [{ name: 'Spreadsheet (opens in Excel)', extensions: ['csv'] }],
+  });
+  if (canceled || !filePath) return null;
+  const sorted = L.filterEntries(store.data.entries, rate(), { sort: 'name' });
+  fs.writeFileSync(filePath, L.toCsv(sorted, rate()), 'utf8');
+  shell.showItemInFolder(filePath);
+  return filePath;
+});
+
+handle('open:scryfall', (url) => {
+  if (typeof url === 'string' && url.startsWith('https://scryfall.com/')) shell.openExternal(url);
+  return true;
+});
