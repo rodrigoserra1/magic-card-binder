@@ -1,8 +1,8 @@
 {
-  "name": "magic-card-binder",
-  "productName": "Magic Card Binder",
-  "version": "0.1.0",
-  "description": "Keep track of your Magic: The Gathering cards and what they're worth.",
+  "name": "binder-shelf",
+  "productName": "Binder Shelf",
+  "version": "0.2.0",
+  "description": "Your Magic, Pokémon, Yu-Gi-Oh! and Lorcana binders, and what they're worth.",
   "main": "src/main/main.js",
   "private": true,
   "license": "UNLICENSED",

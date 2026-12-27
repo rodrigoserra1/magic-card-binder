@@ -1,4 +1,4 @@
-// Builds the finished Windows program into "out/Magic Card Binder-win32-x64".
+// Builds the finished Windows program into "out/Binder Shelf-win32-x64".
 'use strict';
 
 const fs = require('fs');
@@ -41,8 +41,8 @@ const skip = /^\/(tests|docs|plan|scripts|agents|out|\.switchboard|\.github|\.gi
 
 packager({
   dir: root,
-  name: 'Magic Card Binder',
-  executableName: 'Magic Card Binder',
+  name: 'Binder Shelf',
+  executableName: 'Binder Shelf',
   platform: 'win32',
   arch: 'x64',
   out: path.join(root, 'out'),
@@ -50,16 +50,16 @@ packager({
   asar: false, // the photo reader loads its files from disk
   prune: true,
   icon: path.join(root, 'assets', 'generated', 'icon.ico'),
-  appCopyright: 'Card data and images from Scryfall',
+  appCopyright: 'Card data and images from Scryfall, TCGdex, YGOPRODeck and Lorcast',
   win32metadata: {
-    CompanyName: 'Magic Card Binder',
-    FileDescription: 'Magic Card Binder',
-    ProductName: 'Magic Card Binder',
+    CompanyName: 'Binder Shelf',
+    FileDescription: 'Binder Shelf',
+    ProductName: 'Binder Shelf',
   },
   ignore: (p) => skip.test(p.replace(/\\/g, '/')),
 })
   .then((paths) => {
-    const exe = path.join(root, 'out', 'Magic Card Binder-win32-x64', 'Magic Card Binder.exe');
+    const exe = path.join(root, 'out', 'Binder Shelf-win32-x64', 'Binder Shelf.exe');
     if (!fs.existsSync(exe)) throw new Error('Packaging ended but ' + exe + ' is missing.');
     finished = true;
     console.log('Built:', paths.join(', '));

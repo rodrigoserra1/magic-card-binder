@@ -3,5 +3,5 @@ kind: WindowsApp
 spec:
   install: npm ci
   build: npm run package
-  folder: "out/Magic Card Binder-win32-x64"
-  open: "Magic Card Binder.exe"
+  folder: "out/Binder Shelf-win32-x64"
+  open: "Binder Shelf.exe"

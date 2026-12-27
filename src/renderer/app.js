@@ -9,19 +9,25 @@ let state = { entries: [], locations: ['Binder'], rate: L.DEFAULT_EUR_TO_GBP, ra
 const NEW_LOCATION = '__new__';
 
 /** The id of a printing, whichever game it's from. */
-function printingId(p) {
-  return L.gameOf(p) === 'pokemon' ? p.pokemonId : p.scryfallId;
-}
+const printingId = L.printingId;
 
-/** "136/189" for Pokémon cards when we know the set size, otherwise just the number. */
+/** "#136/189" for Pokémon, "LOB-EN005" for Yu-Gi-Oh!, "#12" for the others. */
 function numberText(e) {
-  return e.collectorNumber + (L.gameOf(e) === 'pokemon' && e.setTotal ? '/' + e.setTotal : '');
+  const g = L.gameOf(e);
+  if (g === 'yugioh') return e.collectorNumber || '';
+  return '#' + e.collectorNumber + (g === 'pokemon' && e.setTotal ? '/' + e.setTotal : '');
 }
 
-function hasBothGames() {
-  const games = new Set(state.entries.map(L.gameOf));
-  return games.size > 1;
+function gamesInCollection() {
+  return Object.keys(L.GAMES).filter((g) => state.entries.some((e) => L.gameOf(e) === g));
 }
+
+let bothGamesCache = false;
+function hasBothGames() {
+  return bothGamesCache;
+}
+
+const EXAMPLES = { mtg: 'e.g. Lightning Bolt', pokemon: 'e.g. Pikachu', yugioh: 'e.g. Dark Magician', lorcana: 'e.g. Mickey Mouse' };
 
 // ---------- Small helpers ----------
 
@@ -120,10 +126,14 @@ function watchNewLocation(select) {
 
 function goTo(view) {
   for (const t of document.querySelectorAll('.tab')) t.classList.toggle('active', t.dataset.view === view);
-  for (const v of ['cards', 'add', 'values']) show($('view-' + v), v === view);
+  for (const v of ['binders', 'cards', 'add', 'values']) show($('view-' + v), v === view);
   if (view !== 'add') stopCamera();
 }
-document.querySelectorAll('.tab').forEach((t) => t.addEventListener('click', () => goTo(t.dataset.view)));
+document.querySelectorAll('.tab').forEach((t) => t.addEventListener('click', () => {
+  // "My binders" always brings you back to the shelf.
+  if (t.dataset.view === 'binders' && openGame) closeBinder();
+  goTo(t.dataset.view);
+}));
 document.querySelectorAll('[data-goto]').forEach((b) => b.addEventListener('click', () => goTo(b.dataset.goto)));
 
 // ---------- Prices bar ----------
@@ -132,7 +142,8 @@ function renderPriceBar() {
   const totals = L.collectionTotals(state.entries, state.rate);
   $('top-total').textContent = L.formatGbp(totals.total);
   $('price-note').textContent =
-    'Prices are estimates in euros (Magic from Scryfall, Pokémon from Cardmarket via TCGdex), converted to pounds at €1 = £' + state.rate.toFixed(4) +
+    'Prices are estimates converted to pounds: Magic and Pokémon from euros, Yu-Gi-Oh! and Lorcana from US dollars (€1 = £' +
+    L.rateFor(state.rate, 'EUR').toFixed(4) + ', $1 = £' + L.rateFor(state.rate, 'USD').toFixed(4) + ')' +
     (state.rateIsDefault ? ' (approximate rate until the next refresh)' : '');
   $('price-updated').textContent = 'Prices last updated: ' + fmtDate(state.pricesUpdatedAt);
 }
@@ -144,7 +155,9 @@ $('btn-refresh').addEventListener('click', async () => {
   try {
     state = await call(api.refreshPrices);
     renderAll();
-    message('Prices updated.', 'ok');
+    const failed = state.refreshFailed || [];
+    if (failed.length) message(`Prices updated, except ${failed.join(' and ')}: that card service couldn't be reached. Those cards keep their last saved prices.`, 'error');
+    else message('Prices updated.', 'ok');
   } catch {
     /* message already shown */
   } finally {
@@ -164,16 +177,14 @@ $('btn-export').addEventListener('click', async () => {
 
 // ---------- My cards ----------
 
-/** Colours for Magic, types for Pokémon; both when showing both games. */
+/** Magic colours, Pokémon types, Yu-Gi-Oh! kinds, Lorcana inks: for the chosen game, or grouped for all games. */
 function renderColourOptions() {
   const game = $('f-game').value;
   const before = $('f-colour').value;
-  const mtg = ['White', 'Blue', 'Black', 'Red', 'Green', 'Multicolour', 'Colourless'].map((c) => el('option', { value: c }, c));
-  const pk = [...L.POKEMON_TYPES.map((t) => el('option', { value: 'pokemon:' + t }, t)), el('option', { value: 'pokemon:none' }, 'No type (Trainers and Energy)')];
-  const first = el('option', { value: '' }, game === 'mtg' ? 'All colours' : game === 'pokemon' ? 'All types' : 'All colours and types');
-  if (game === 'mtg') $('f-colour').replaceChildren(first, ...mtg);
-  else if (game === 'pokemon') $('f-colour').replaceChildren(first, ...pk);
-  else $('f-colour').replaceChildren(first, el('optgroup', { label: 'Magic colours' }, ...mtg), el('optgroup', { label: 'Pokémon types' }, ...pk));
+  const opts = (g) => L.GAME_COLOURS[g].options.map((o) => el('option', { value: o.value }, o.label));
+  const first = el('option', { value: '' }, game === 'mtg' ? 'All colours' : game ? 'All types' : 'All colours and types');
+  if (game) $('f-colour').replaceChildren(first, ...opts(game));
+  else $('f-colour').replaceChildren(first, ...Object.keys(L.GAME_COLOURS).map((g) => el('optgroup', { label: L.GAME_COLOURS[g].label }, ...opts(g))));
   $('f-colour').value = [...$('f-colour').querySelectorAll('option')].some((o) => o.value === before) ? before : '';
 }
 $('f-game').addEventListener('input', renderColourOptions);
@@ -183,9 +194,10 @@ function renderFilters() {
   const keep = (id) => $(id).value;
   const game = $('f-game').value;
   const forGame = state.entries.filter((e) => !game || L.gameOf(e) === game);
-  const sets = [...new Map(forGame.map((e) => [e.set, e.setName])).entries()].sort((a, b) => a[1].localeCompare(b[1]));
+  // Set codes can repeat between games, so each choice is "game|code".
+  const sets = [...new Map(forGame.map((e) => [L.gameOf(e) + '|' + e.set, e.setName])).entries()].sort((a, b) => a[1].localeCompare(b[1]));
   const s = keep('f-set');
-  fillSelect($('f-set'), [{ value: '', label: 'All sets' }, ...sets.map(([code, name]) => ({ value: code, label: name + ' (' + code + ')' }))]);
+  fillSelect($('f-set'), [{ value: '', label: 'All sets' }, ...sets.map(([key, name]) => ({ value: key, label: name + ' (' + key.split('|')[1] + ')' + (game ? '' : ' · ' + L.GAMES[key.split('|')[0]]) }))]);
   $('f-set').value = sets.some(([c]) => c === s) ? s : '';
   const usedLocations = new Set([...state.locations, ...state.entries.map((e) => e.location || 'Unsorted')]);
   const l = keep('f-location');
@@ -208,20 +220,22 @@ function cardTile(entry) {
       entry.foil ? el('span', { class: 'badge foil' }, L.foilLabel(L.gameOf(entry))) : null,
       hasBothGames() ? el('span', { class: 'badge game ' + L.gameOf(entry) }, L.GAMES[L.gameOf(entry)]) : null),
     el('div', { class: 'tile-name' }, entry.name),
-    el('div', { class: 'tile-meta' }, entry.setName + ' · #' + numberText(entry)),
+    el('div', { class: 'tile-meta' }, entry.setName + ' · ' + numberText(entry)),
     el('div', { class: 'tile-meta' }, entry.location || 'Unsorted'),
     el('div', { class: 'tile-price' + (L.unitPriceGbp(entry, state.rate) === null ? ' none' : '') }, priceLine(entry)));
 }
 
 function renderCards() {
-  const list = L.filterEntries(state.entries, state.rate, {
+  const [setGame, setCode] = $('f-set').value ? $('f-set').value.split('|') : ['', ''];
+  let list = L.filterEntries(state.entries, state.rate, {
     text: $('f-text').value,
     game: $('f-game').value,
     colour: $('f-colour').value,
-    set: $('f-set').value,
+    set: setCode,
     location: $('f-location').value,
     sort: $('f-sort').value,
   });
+  if (setGame) list = list.filter((e) => L.gameOf(e) === setGame);
   $('card-grid').replaceChildren(...list.map(cardTile));
   const copies = list.reduce((n, e) => n + e.quantity, 0);
   const totals = L.collectionTotals(list, state.rate);
@@ -248,7 +262,7 @@ function openEdit(id) {
   $('e-image').src = e.localImage || '';
   $('e-name').textContent = e.name;
   const game = L.gameOf(e);
-  $('e-printing').textContent = `${L.GAMES[game]} · ${e.setName} (${e.set}) · #${numberText(e)}` + (e.rarity ? ` · ${e.rarity}` : '');
+  $('e-printing').textContent = `${L.GAMES[game]} · ${e.setName}` + (game === 'yugioh' ? '' : ` (${e.set})`) + ` · ${numberText(e)}` + (e.rarity ? ` · ${e.rarity}` : '');
   $('e-price').textContent = (e.foil ? L.foilLabel(game) + ' price: ' : 'Price: ') + priceLine(e) + ' · updated ' + fmtDate(e.priceUpdatedAt);
   $('e-quantity').value = e.quantity;
   $('e-foil').checked = !!e.foil;
@@ -303,7 +317,7 @@ function renderValues() {
   const totals = L.collectionTotals(state.entries, state.rate);
   $('v-total').textContent = L.formatGbp(totals.total);
   const perGame = hasBothGames()
-    ? ' · ' + Object.keys(L.GAMES).map((g) => `${L.GAMES[g]} ${L.formatGbp(L.collectionTotals(state.entries.filter((e) => L.gameOf(e) === g), state.rate).total)}`).join(' · ')
+    ? ' · ' + gamesInCollection().map((g) => `${L.GAMES[g]} ${L.formatGbp(L.collectionTotals(state.entries.filter((e) => L.gameOf(e) === g), state.rate).total)}`).join(' · ')
     : '';
   $('v-sub').textContent = `${totals.copies} cards` + perGame + (totals.unpriced ? ` · ${totals.unpriced} with no price` : '') + ' · prices updated ' + fmtDate(state.pricesUpdatedAt);
   const top = L.mostValuable(state.entries, state.rate, 10);
@@ -341,8 +355,153 @@ $('new-location-form').addEventListener('submit', async (ev) => {
   renderAll();
 });
 
+// ---------- My binders: a shelf with one binder per game ----------
+
+const BINDER_TAGLINES = {
+  mtg: 'Magic: The Gathering',
+  pokemon: 'Pokémon Trading Card Game',
+  yugioh: 'Yu-Gi-Oh! Trading Card Game',
+  lorcana: 'Disney Lorcana',
+};
+let openGame = null; // the game whose binder is open, or null for the shelf
+let spreadIndex = 0;
+
+function entriesOf(game) {
+  return state.entries.filter((e) => L.gameOf(e) === game);
+}
+
+function binderCover(game) {
+  const list = entriesOf(game);
+  const totals = L.collectionTotals(list, state.rate);
+  const star = L.mostValuable(list, state.rate, 1)[0] || list[0];
+  return el('button', { class: 'binder-cover theme-' + game, onclick: () => openBinder(game), title: 'Open your ' + L.GAMES[game] + ' binder' },
+    el('div', { class: 'cover-spine' }, el('span', { class: 'ring' }), el('span', { class: 'ring' }), el('span', { class: 'ring' })),
+    el('div', { class: 'cover-body' },
+      el('div', { class: 'cover-name' }, L.GAMES[game]),
+      el('div', { class: 'cover-tagline' }, BINDER_TAGLINES[game]),
+      el('div', { class: 'cover-window' },
+        star && star.localImage ? el('img', { src: star.localImage, alt: '' }) : el('span', { class: 'cover-empty' }, list.length ? '' : 'Empty')),
+      el('div', { class: 'cover-stats' },
+        el('span', {}, `${totals.copies} card${totals.copies === 1 ? '' : 's'}`),
+        el('span', { class: 'cover-value' }, list.length ? L.formatGbp(totals.total) : ''))));
+}
+
+function renderShelf() {
+  $('binder-shelf').replaceChildren(...Object.keys(L.GAMES).map(binderCover));
+}
+
+/** Pockets per page and pages shown side by side: two 3×3 pages when there's room, one otherwise. */
+function pagesShown() {
+  return window.innerWidth >= 1150 ? 2 : 1;
+}
+
+function openBinder(game) {
+  openGame = game;
+  spreadIndex = 0;
+  $('b-text').value = '';
+  $('b-sort').value = 'set';
+  goTo('binders');
+  renderBinder();
+}
+
+function closeBinder() {
+  openGame = null;
+  renderBinder();
+}
+
+function renderBinderFilters() {
+  const keepColour = $('b-colour').value;
+  const colours = L.GAME_COLOURS[openGame];
+  $('b-colour').replaceChildren(el('option', { value: '' }, openGame === 'mtg' ? 'All colours' : 'All types'),
+    ...colours.options.map((o) => el('option', { value: o.value }, o.label)));
+  $('b-colour').value = colours.options.some((o) => o.value === keepColour) ? keepColour : '';
+  const keepLoc = $('b-location').value;
+  const locs = [...new Set(entriesOf(openGame).map((e) => e.location || 'Unsorted'))].sort();
+  $('b-location').replaceChildren(el('option', { value: '' }, 'All decks and binders'), ...locs.map((l) => el('option', { value: l }, l)));
+  $('b-location').value = locs.includes(keepLoc) ? keepLoc : '';
+}
+
+function pocket(entry) {
+  if (!entry) return el('div', { class: 'pocket empty-pocket' });
+  const each = L.unitPriceGbp(entry, state.rate);
+  return el('button', { class: 'pocket', onclick: () => openEdit(entry.id), title: entry.name + ' · ' + entry.setName },
+    el('img', { class: 'pocket-card', src: entry.localImage || '', alt: entry.name, loading: 'lazy' }),
+    entry.quantity > 1 ? el('span', { class: 'badge qty' }, '×' + entry.quantity) : null,
+    entry.foil ? el('span', { class: 'badge foil' }, L.foilLabel(L.gameOf(entry))) : null,
+    el('span', { class: 'pocket-price' + (each === null ? ' none' : '') }, L.formatGbp(each)));
+}
+
+function renderBinder() {
+  const opened = !!openGame;
+  show($('shelf'), !opened);
+  show($('binder-open'), opened);
+  if (!opened) {
+    renderShelf();
+    return;
+  }
+  const all = entriesOf(openGame);
+  $('binder-open').className = 'binder-open theme-' + openGame;
+  $('binder-name').textContent = 'My ' + L.GAMES[openGame] + ' binder';
+  const totals = L.collectionTotals(all, state.rate);
+  $('binder-stats').textContent = `${totals.copies} card${totals.copies === 1 ? '' : 's'} · worth ${L.formatGbp(totals.total)}` +
+    (totals.unpriced ? ` · ${totals.unpriced} with no price` : '') + ' · prices updated ' + fmtDate(state.pricesUpdatedAt);
+  renderBinderFilters();
+  const list = L.filterEntries(all, state.rate, {
+    text: $('b-text').value,
+    colour: $('b-colour').value,
+    location: $('b-location').value,
+    sort: $('b-sort').value,
+  });
+  show($('binder-book'), list.length > 0);
+  show($('binder-empty'), list.length === 0);
+  $('binder-empty-text').textContent = all.length ? 'No cards in this binder match your search.' : `Your ${L.GAMES[openGame]} binder is empty.`;
+  show($('btn-binder-add-empty'), all.length === 0);
+  if (!list.length) return;
+  const view = L.binderSpread(list, spreadIndex, 9, pagesShown());
+  spreadIndex = view.spread;
+  $('binder-spread').replaceChildren(...view.pages.map((pockets) => el('div', { class: 'binder-page' }, ...pockets.map(pocket))));
+  $('b-page').textContent = view.first === view.last ? `Page ${view.first} of ${view.totalPages}` : `Pages ${view.first}–${view.last} of ${view.totalPages}`;
+  $('b-prev').disabled = view.spread === 0;
+  $('b-next').disabled = view.spread >= view.spreads - 1;
+}
+
+function turnPage(step) {
+  spreadIndex += step;
+  renderBinder();
+}
+
+$('btn-close-binder').addEventListener('click', closeBinder);
+$('b-prev').addEventListener('click', () => turnPage(-1));
+$('b-next').addEventListener('click', () => turnPage(1));
+for (const id of ['b-text', 'b-colour', 'b-location', 'b-sort']) {
+  $(id).addEventListener('input', () => {
+    spreadIndex = 0;
+    renderBinder();
+  });
+}
+function addToOpenBinder() {
+  setAddGame(openGame);
+  goTo('add');
+}
+$('btn-binder-add').addEventListener('click', addToOpenBinder);
+$('btn-binder-add-empty').addEventListener('click', addToOpenBinder);
+// Arrow keys turn the pages, like flicking through the binder.
+document.addEventListener('keydown', (ev) => {
+  if (!openGame || $('view-binders').classList.contains('hidden') || document.querySelector('dialog[open]')) return;
+  if (ev.target && /INPUT|SELECT|TEXTAREA/.test(ev.target.tagName)) return;
+  if (ev.key === 'ArrowRight' && !$('b-next').disabled) turnPage(1);
+  if (ev.key === 'ArrowLeft' && !$('b-prev').disabled) turnPage(-1);
+});
+let resizeTimer;
+window.addEventListener('resize', () => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => openGame && renderBinder(), 150);
+});
+
 function renderAll() {
+  bothGamesCache = gamesInCollection().length > 1;
   renderPriceBar();
+  renderBinder();
   renderFilters();
   renderCards();
   renderValues();
@@ -372,17 +531,17 @@ $('btn-cancel-add').addEventListener('click', resetAdd);
 
 // --- Which game: Magic or Pokémon ---
 
-let addGame = localStorage.getItem('addGame') === 'pokemon' ? 'pokemon' : 'mtg';
+let addGame = L.gameOf({ game: localStorage.getItem('addGame') });
 
 function setAddGame(game, keepPanel) {
-  addGame = game === 'pokemon' ? 'pokemon' : 'mtg';
+  addGame = L.gameOf({ game });
   localStorage.setItem('addGame', addGame);
   for (const b of document.querySelectorAll('.game-option')) {
     const on = b.dataset.game === addGame;
     b.classList.toggle('active', on);
     b.setAttribute('aria-checked', on ? 'true' : 'false');
   }
-  const example = addGame === 'pokemon' ? 'e.g. Pikachu' : 'e.g. Lightning Bolt';
+  const example = EXAMPLES[addGame];
   $('type-input').placeholder = example;
   $('retry-input').placeholder = example;
   if (!keepPanel) {
@@ -490,7 +649,8 @@ async function nextPhoto() {
     }
     if (queueTotal > 1) message('All photos done.', 'ok');
     resetAdd();
-    goTo('cards');
+    // Back to the binder you were adding to, or to all cards.
+    goTo(openGame ? 'binders' : 'cards');
     return;
   }
   try {
@@ -623,18 +783,23 @@ async function identifyPhoto(dataUrl) {
   $('working-text').textContent = queueTotal > 1 ? `Reading photo ${n} of ${queueTotal}…` : 'Reading the card…';
   const img = await loadImage(dataUrl);
   const game = addGame;
-  const images = game === 'pokemon'
-    ? {
-        // Pokémon: name at the top (Trainer names sit a little lower), number like "136/189" along the bottom.
-        top: strip(img, 0.03, 0.02, 0.94, 0.16, 1600),
-        bottom: strip(img, 0.0, 0.88, 1.0, 0.12, 1800),
-        full: shrink(img, 2000),
-      }
-    : {
-        top: strip(img, 0.03, 0.025, 0.94, 0.11, 1600), // name line
-        bottom: strip(img, 0.0, 0.88, 0.62, 0.12, 1400), // set code and collector number
-        full: shrink(img, 2000),
-      };
+  // Where to look on each kind of card: [left, top, width, height] as parts of the photo.
+  const AREAS = {
+    // Magic: name line at the top; set code and number bottom left.
+    mtg: { top: [0.03, 0.025, 0.94, 0.11], bottom: [0.0, 0.88, 0.62, 0.12] },
+    // Pokémon: name at the top (Trainer names sit a little lower); "136/189" along the bottom.
+    pokemon: { top: [0.03, 0.02, 0.94, 0.16], bottom: [0.0, 0.88, 1.0, 0.12] },
+    // Yu-Gi-Oh!: name in the top bar; set code like "LOB-EN005" just under the picture on the right.
+    yugioh: { top: [0.04, 0.025, 0.8, 0.09], bottom: [0.4, 0.68, 0.58, 0.1] },
+    // Lorcana: character name below the picture; "12/204 • EN • 1" bottom left.
+    lorcana: { top: [0.04, 0.5, 0.92, 0.17], bottom: [0.0, 0.9, 0.62, 0.1] },
+  };
+  const area = AREAS[game] || AREAS.mtg;
+  const images = {
+    top: strip(img, ...area.top, 1600),
+    bottom: strip(img, ...area.bottom, 1600),
+    full: shrink(img, 2000),
+  };
   const photo = shrink(img, 1600);
   let result;
   try {
@@ -654,6 +819,7 @@ function describeRead(read) {
   if (!read) return '';
   const bits = [];
   if (read.name) bits.push(`name "${read.name}"`);
+  if (read.code) bits.push(`card code ${read.code}`);
   if (read.set) bits.push(`set ${read.set}`);
   if (read.number) bits.push(`number ${read.number}${read.total ? '/' + read.total : ''}`);
   return bits.length ? 'From the photo I read: ' + bits.join(', ') + '.' : "I couldn't read any text on the photo.";
@@ -681,8 +847,8 @@ function showResultScreen(result) {
     $('candidates').replaceChildren(...cands.map((c) => el('button', { class: 'candidate', onclick: () => chooseCard(c.name, printingId(c), result) },
       el('img', { class: 'card-image', src: c.imageUrl, alt: c.name }),
       el('div', { class: 'tile-name' }, c.name),
-      // Pokémon matches can be the same name from different sets, so say which.
-      L.gameOf(c) === 'pokemon' ? el('div', { class: 'tile-meta' }, c.setName + ' · #' + numberText(c)) : null)));
+      // Matches can be the same name from different sets, so say which.
+      L.gameOf(c) !== 'mtg' ? el('div', { class: 'tile-meta' }, c.setName + ' · ' + numberText(c)) : null)));
     show($('candidates'), true);
     show($('not-found'), true);
     $('retry-input').value = '';
@@ -723,8 +889,10 @@ async function chooseCard(name, preferId, result) {
 }
 
 function printingLabel(p) {
-  const price = p.priceEur ? ' · ' + L.formatGbp(L.unitPriceGbp({ priceEur: p.priceEur }, state.rate)) : '';
-  return `${p.setName} (${p.set}) #${numberText(p)}${price}`;
+  const each = p.brief ? null : L.unitPriceGbp({ ...p, foil: false }, state.rate);
+  const price = each !== null ? ' · ' + L.formatGbp(each) : '';
+  if (L.gameOf(p) === 'yugioh') return `${p.setName} · ${numberText(p)}${p.rarity ? ' · ' + p.rarity : ''}${price}`;
+  return `${p.setName} (${p.set}) ${numberText(p)}${price}`;
 }
 
 function showConfirm(chosen) {

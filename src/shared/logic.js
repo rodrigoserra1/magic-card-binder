@@ -10,12 +10,24 @@
   const LANGUAGES = ['English', 'Spanish', 'French', 'German', 'Italian', 'Portuguese', 'Japanese', 'Korean', 'Russian', 'Chinese (Simplified)', 'Chinese (Traditional)', 'Other'];
   const COLOURS = { W: 'White', U: 'Blue', B: 'Black', R: 'Red', G: 'Green' };
   const DEFAULT_EUR_TO_GBP = 0.85;
-  const GAMES = { mtg: 'Magic', pokemon: 'Pokémon' };
+  const DEFAULT_USD_TO_GBP = 0.79;
+  const GAMES = { mtg: 'Magic', pokemon: 'Pokémon', yugioh: 'Yu-Gi-Oh!', lorcana: 'Lorcana' };
   const POKEMON_TYPES = ['Grass', 'Fire', 'Water', 'Lightning', 'Psychic', 'Fighting', 'Darkness', 'Metal', 'Fairy', 'Dragon', 'Colorless'];
+  const YUGIOH_ATTRIBUTES = ['DARK', 'LIGHT', 'EARTH', 'WATER', 'FIRE', 'WIND', 'DIVINE'];
+  const LORCANA_INKS = ['Amber', 'Amethyst', 'Emerald', 'Ruby', 'Sapphire', 'Steel'];
 
-  /** Which game an entry belongs to. Cards saved before Pokémon was added are Magic. */
+  /** What the colour filter offers for each game: Magic colours, Pokémon types, Yu-Gi-Oh! attributes, Lorcana inks. */
+  const GAME_COLOURS = {
+    mtg: { label: 'Magic colours', options: ['White', 'Blue', 'Black', 'Red', 'Green', 'Multicolour', 'Colourless'].map((c) => ({ value: c, label: c })) },
+    pokemon: { label: 'Pokémon types', options: [...POKEMON_TYPES.map((t) => ({ value: 'pokemon:' + t, label: t })), { value: 'pokemon:none', label: 'No type (Trainers and Energy)' }] },
+    yugioh: { label: 'Yu-Gi-Oh! kinds', options: [...YUGIOH_ATTRIBUTES.map((a) => ({ value: 'yugioh:' + a, label: a[0] + a.slice(1).toLowerCase() + ' monsters' })), { value: 'yugioh:Spell', label: 'Spells' }, { value: 'yugioh:Trap', label: 'Traps' }] },
+    lorcana: { label: 'Lorcana inks', options: LORCANA_INKS.map((i) => ({ value: 'lorcana:' + i, label: i })) },
+  };
+
+  /** Which game an entry belongs to. Cards saved before other games were added are Magic. */
   function gameOf(entry) {
-    return entry && entry.game === 'pokemon' ? 'pokemon' : 'mtg';
+    const g = entry && entry.game;
+    return g && Object.prototype.hasOwnProperty.call(GAMES, g) ? g : 'mtg';
   }
 
   /** What the foil checkbox means for each game. */
@@ -23,24 +35,59 @@
     return game === 'pokemon' ? 'Reverse holo' : 'Foil';
   }
 
+  /** The id of a printing, whatever the game. */
+  function printingId(p) {
+    const g = gameOf(p);
+    if (g === 'mtg') return p.scryfallId;
+    if (g === 'pokemon') return p.pokemonId;
+    return p.cardId;
+  }
+
   /** One id per printing, whatever the game. */
   function cardKey(entry) {
-    return gameOf(entry) === 'pokemon' ? 'pokemon:' + entry.pokemonId : 'mtg:' + entry.scryfallId;
+    return gameOf(entry) + ':' + printingId(entry);
   }
 
   // ---------- Prices ----------
 
-  /** Euro price for one copy of an entry, or null when Scryfall has none. Foil uses the foil price only. */
-  function unitPriceEur(entry) {
-    const raw = entry.foil ? entry.priceEurFoil : entry.priceEur;
+  function toNumber(raw) {
     if (raw === null || raw === undefined || raw === '') return null;
     const n = Number(raw);
     return Number.isFinite(n) ? n : null;
   }
 
+  /** Which currency an entry's prices are in: euros (most) or US dollars (Lorcana, most Yu-Gi-Oh!). */
+  function priceCurrency(entry) {
+    return entry.priceCurrency === 'USD' ? 'USD' : 'EUR';
+  }
+
+  /** Price for one copy in its own currency, or null when there is none. Foil uses the foil price only. */
+  function unitPriceOriginal(entry) {
+    if (priceCurrency(entry) === 'USD') return toNumber(entry.foil ? entry.priceUsdFoil : entry.priceUsd);
+    return toNumber(entry.foil ? entry.priceEurFoil : entry.priceEur);
+  }
+
+  /** Euro price for one copy, or null for no price or a price in another currency. */
+  function unitPriceEur(entry) {
+    return priceCurrency(entry) === 'EUR' ? unitPriceOriginal(entry) : null;
+  }
+
+  /** rate is { EUR, USD } (pounds per euro / per dollar), or just the euro rate as a number. */
+  function rateFor(rate, currency) {
+    if (typeof rate === 'number') return currency === 'EUR' ? rate : DEFAULT_USD_TO_GBP;
+    const r = rate && rate[currency];
+    return r > 0 ? r : currency === 'EUR' ? DEFAULT_EUR_TO_GBP : DEFAULT_USD_TO_GBP;
+  }
+
   function unitPriceGbp(entry, rate) {
-    const eur = unitPriceEur(entry);
-    return eur === null ? null : round2(eur * rate);
+    const v = unitPriceOriginal(entry);
+    return v === null ? null : round2(v * rateFor(rate, priceCurrency(entry)));
+  }
+
+  function formatOriginal(entry) {
+    const v = unitPriceOriginal(entry);
+    if (v === null) return '';
+    return (priceCurrency(entry) === 'USD' ? '$' : '€') + v.toFixed(2);
   }
 
   function totalPriceGbp(entry, rate) {
@@ -172,8 +219,76 @@
     return null;
   }
 
+  /**
+   * Every printing of a YGOPRODeck Yu-Gi-Oh! card: one per set code and rarity (e.g. "LOB-EN005", Ultra Rare).
+   * Price: the printing's own price in US dollars, or "No price". We don't fall back to the card's Cardmarket
+   * price: that's the cheapest version of the card, so a rare printing would look almost worthless.
+   */
+  function cardDetailsFromYgoprodeck(card) {
+    const img = (card.card_images || [])[0] || {};
+    const type = String(card.type || '');
+    const colors = card.attribute ? [String(card.attribute).toUpperCase()] : /spell/i.test(type) ? ['Spell'] : /trap/i.test(type) ? ['Trap'] : [];
+    const base = {
+      game: 'yugioh',
+      ygoId: card.id,
+      name: card.name,
+      rarity: '',
+      colors,
+      typeLine: [type, card.race].filter(Boolean).join(' · '),
+      imageUrl: img.image_url || '',
+      imageUrlLarge: img.image_url || '',
+      hasFoil: false,
+      hasNonFoil: true,
+      scryfallUri: '',
+    };
+    const sets = Array.isArray(card.card_sets) ? card.card_sets : [];
+    const priceOf = (usd) => ({ priceCurrency: 'USD', priceUsd: usd, priceUsdFoil: null, priceEur: null, priceEurFoil: null });
+    if (!sets.length) {
+      return [{ ...base, cardId: String(card.id), set: '', setName: 'No set listed', collectorNumber: '', ...priceOf(null) }];
+    }
+    return sets.map((s) => {
+      const code = String(s.set_code || '').toUpperCase();
+      return {
+        ...base,
+        cardId: card.id + '|' + code + '|' + (s.set_rarity || ''),
+        set: code.split('-')[0],
+        setName: s.set_name || '',
+        collectorNumber: code,
+        rarity: s.set_rarity || '',
+        ...priceOf(firstPrice(s.set_price)),
+      };
+    });
+  }
+
+  /** Copy the details we keep from a Lorcast Disney Lorcana card. Prices are TCGplayer US dollars. */
+  function cardDetailsFromLorcast(card) {
+    const set = card.set || {};
+    const imgs = (card.image_uris && card.image_uris.digital) || {};
+    const prices = card.prices || {};
+    const inks = Array.isArray(card.inks) && card.inks.length ? card.inks : card.ink ? [card.ink] : [];
+    return {
+      game: 'lorcana',
+      cardId: card.id,
+      name: card.version ? card.name + ' - ' + card.version : card.name,
+      set: String(set.code || ''),
+      setName: set.name || '',
+      collectorNumber: String(card.collector_number || ''),
+      rarity: String(card.rarity || '').replace(/_/g, ' '),
+      colors: inks,
+      typeLine: (Array.isArray(card.type) ? card.type : [card.type]).filter(Boolean).join(' · '),
+      imageUrl: imgs.normal || imgs.large || imgs.small || '',
+      imageUrlLarge: imgs.large || imgs.normal || '',
+      priceCurrency: 'USD',
+      priceUsd: firstPrice(prices.usd),
+      priceUsdFoil: firstPrice(prices.usd_foil),
+      hasFoil: true,
+      hasNonFoil: true,
+      scryfallUri: '',
+    };
+  }
+
   function colourGroup(entry) {
-    if (gameOf(entry) === 'pokemon') {
+    if (gameOf(entry) !== 'mtg') {
       const t = entry.colors || [];
       return t.length ? t[0] : 'No type';
     }
@@ -186,8 +301,9 @@
   /**
    * Search, filter and sort the collection.
    * opts: { text, game, colour, set, location, sort } where sort is
-   * 'price-desc' | 'price-asc' | 'name' | 'newest'.
-   * game is 'mtg' or 'pokemon'. colour is a Magic colour, or "pokemon:<type>" / "pokemon:none" for Pokémon types.
+   * 'price-desc' | 'price-asc' | 'name' | 'newest' | 'set'.
+   * game is a key of GAMES. colour is a Magic colour, or "<game>:<type>" for the other games
+   * (e.g. "pokemon:Fire", "yugioh:DARK", "lorcana:Ruby"), with "<game>:none" for cards with no type.
    */
   function filterEntries(entries, rate, opts) {
     const o = opts || {};
@@ -198,9 +314,9 @@
         const hay = [e.name, e.setName, e.set, e.typeLine, e.location, GAMES[gameOf(e)]].join(' ').toLowerCase();
         if (!hay.includes(text)) return false;
       }
-      if (o.colour && o.colour.startsWith('pokemon:')) {
-        if (gameOf(e) !== 'pokemon') return false;
-        const type = o.colour.slice('pokemon:'.length);
+      if (o.colour && o.colour.includes(':')) {
+        const [game, type] = o.colour.split(/:(.*)/s);
+        if (gameOf(e) !== game) return false;
         const types = e.colors || [];
         if (type === 'none' ? types.length > 0 : !types.includes(type)) return false;
       } else if (o.colour) {
@@ -226,10 +342,35 @@
       case 'newest':
         list.sort((a, b) => String(b.addedAt || '').localeCompare(String(a.addedAt || '')));
         break;
+      case 'set':
+        // The order cards sit in a real binder: set by set, then by number.
+        list.sort((a, b) => String(a.setName || '').localeCompare(String(b.setName || '')) || compareNumbers(a.collectorNumber || '', b.collectorNumber || '') || byName(a, b));
+        break;
       default:
         list.sort((a, b) => nullLast(price(a), price(b), -1) || byName(a, b));
     }
     return list;
+  }
+
+  /**
+   * One opened spread of a binder: pocketsPerPage pockets on each page (9, like a real 3×3 page),
+   * pagesShown pages side by side. Empty pockets are null so they can be drawn as empty sleeves.
+   * Returns { pages: [[entry|null, …], …], spread, spreads, first, last } (first/last are 1-based page numbers).
+   */
+  function binderSpread(list, spread, pocketsPerPage, pagesShown) {
+    const perSpread = pocketsPerPage * pagesShown;
+    const spreads = Math.max(1, Math.ceil(list.length / perSpread));
+    const s = Math.min(Math.max(0, spread | 0), spreads - 1);
+    const pages = [];
+    for (let p = 0; p < pagesShown; p++) {
+      const start = s * perSpread + p * pocketsPerPage;
+      const pockets = [];
+      for (let i = 0; i < pocketsPerPage; i++) pockets.push(list[start + i] || null);
+      pages.push(pockets);
+    }
+    const totalPages = Math.max(1, Math.ceil(list.length / pocketsPerPage));
+    const first = s * pagesShown + 1;
+    return { pages, spread: s, spreads, first, last: Math.min(first + pagesShown - 1, totalPages), totalPages };
   }
 
   // Cards with no price always go to the end, whichever way we sort.
@@ -250,17 +391,17 @@
   }
 
   function toCsv(entries, rate) {
-    const header = ['Game', 'Name', 'Set code', 'Set', 'Collector number', 'Rarity', 'Colours or types', 'Quantity', 'Condition', 'Language', 'Foil or reverse holo', 'Deck or binder', 'Price each (GBP, estimate)', 'Total (GBP, estimate)', 'Price each (EUR)', 'Prices updated', 'Added', 'Scryfall link'];
+    const header = ['Game', 'Name', 'Set code', 'Set', 'Collector number', 'Rarity', 'Colours or types', 'Quantity', 'Condition', 'Language', 'Foil or reverse holo', 'Deck or binder', 'Price each (GBP, estimate)', 'Total (GBP, estimate)', 'Price each (original currency)', 'Prices updated', 'Added', 'Scryfall link'];
     const rows = entries.map((e) => {
       const each = unitPriceGbp(e, rate);
       const total = totalPriceGbp(e, rate);
       const game = gameOf(e);
       return [
-        GAMES[game], e.name, e.set, e.setName, e.collectorNumber, e.rarity, (e.colors || []).join(game === 'pokemon' ? ', ' : ''), e.quantity, e.condition, e.language,
+        GAMES[game], e.name, e.set, e.setName, e.collectorNumber, e.rarity, (e.colors || []).join(game === 'mtg' ? '' : ', '), e.quantity, e.condition, e.language,
         e.foil ? foilLabel(game) : 'No', e.location || 'Unsorted',
         each === null ? 'No price' : each.toFixed(2),
         total === null ? 'No price' : total.toFixed(2),
-        unitPriceEur(e) === null ? '' : unitPriceEur(e).toFixed(2),
+        formatOriginal(e),
         e.priceUpdatedAt || '', e.addedAt || '', e.scryfallUri || '',
       ];
     });
@@ -449,11 +590,40 @@
     return { confidence: sure ? 'high' : 'low', best: sure ? exact[0] : list[0], candidates: list };
   }
 
+  // ---------- Yu-Gi-Oh! and Lorcana photos ----------
+
+  /**
+   * Find a Yu-Gi-Oh! set code like "LOB-EN005" or "MP23-EN123" (printed under the picture on the right).
+   * Photo text often mixes up O and 0 in the number part, so that's fixed.
+   */
+  function parseYugiohCode(text) {
+    const t = String(text || '').toUpperCase().replace(/[—–_]/g, '-');
+    // Older and special codes have letters before the number too: "LOB-E003", "YGLD-ENA03".
+    const m = t.match(/\b([A-Z0-9]{2,5})\s?-\s?([A-Z]{0,3})([0-9OQDIL]{2,3})\b/);
+    if (!m || !/[A-Z]/.test(m[1])) return '';
+    const digits = m[3].replace(/[OQD]/g, '0').replace(/[IL]/g, '1');
+    return m[1] + '-' + m[2] + digits;
+  }
+
+  /**
+   * Find a Lorcana card number from the bottom left, printed like "12/204 • EN • 1"
+   * (number / cards in set, language, set number). Returns { set, number, total }.
+   */
+  function parseLorcanaNumber(text) {
+    const t = String(text || '').toUpperCase();
+    const full = t.match(/\b(\d{1,3})\s*\/\s*(\d{1,3})\s*[^A-Z0-9\n]{0,4}\s*([A-Z]{2})\s*[^A-Z0-9\n]{0,4}\s*(\d{1,2})\b/);
+    if (full) return { number: String(Number(full[1])), total: String(Number(full[2])), set: String(Number(full[4])) };
+    const part = t.match(/\b(\d{1,3})\s*\/\s*(\d{1,3})\b/);
+    if (part) return { number: String(Number(part[1])), total: String(Number(part[2])), set: '' };
+    return { number: '', total: '', set: '' };
+  }
+
   return {
-    CONDITIONS, LANGUAGES, COLOURS, DEFAULT_EUR_TO_GBP, GAMES, POKEMON_TYPES,
-    gameOf, foilLabel, cardKey,
+    CONDITIONS, LANGUAGES, COLOURS, DEFAULT_EUR_TO_GBP, DEFAULT_USD_TO_GBP, GAMES, GAME_COLOURS, POKEMON_TYPES,
+    gameOf, foilLabel, printingId, cardKey, priceCurrency, unitPriceOriginal, formatOriginal, rateFor,
     unitPriceEur, unitPriceGbp, totalPriceGbp, formatGbp, collectionTotals, valueByLocation, mostValuable,
-    sameCard, findDuplicate, cardDetailsFromScryfall, cardDetailsFromTcgdex, colourGroup, filterEntries,
+    sameCard, findDuplicate, cardDetailsFromScryfall, cardDetailsFromTcgdex, cardDetailsFromYgoprodeck, cardDetailsFromLorcast,
+    colourGroup, filterEntries, binderSpread, parseYugiohCode, parseLorcanaNumber,
     toCsv, csvCell,
     parseNameLine, parseSetAndNumber, nameSimilarity, normaliseName, judgeMatch,
     parsePokemonName, parsePokemonNumber, numbersMatch, compareNumbers, judgePokemonMatch,

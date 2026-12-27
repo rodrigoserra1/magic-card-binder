@@ -28,7 +28,27 @@ spec:
       status: ready
       address: assets.tcgdex.net
     - id: connection-6
+      name: YGOPRODeck
+      description: Yu-Gi-Oh! card details and prices
+      status: ready
+      address: db.ygoprodeck.com
+    - id: connection-7
+      name: YGOPRODeck card pictures
+      description: Official Yu-Gi-Oh! card pictures
+      status: ready
+      address: images.ygoprodeck.com
+    - id: connection-8
+      name: Lorcast
+      description: Disney Lorcana card details and prices
+      status: ready
+      address: api.lorcast.com
+    - id: connection-9
+      name: Lorcast card pictures
+      description: Official Lorcana card pictures
+      status: ready
+      address: cards.lorcast.io
+    - id: connection-10
       name: Frankfurter exchange rates
-      description: Euro to pound rate
+      description: Euro and dollar to pound rates
       status: ready
       address: api.frankfurter.dev

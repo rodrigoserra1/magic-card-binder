@@ -9,13 +9,18 @@ const { pathToFileURL } = require('url');
 const L = require('../shared/logic.js');
 const scryfall = require('./scryfall.js');
 const pokemon = require('./pokemon.js');
+const yugioh = require('./yugioh.js');
+const lorcana = require('./lorcana.js');
 const ocr = require('./ocr.js');
 const { Store } = require('./store.js');
 
-const APP_NAME = 'Magic Card Binder';
-// Always the same folder under %APPDATA%, whatever the version.
+const APP_NAME = 'Binder Shelf';
+// The app was first called "Magic Card Binder". Its data folder keeps that name for good,
+// so the collection, photos and settings saved by every earlier version are still found.
+const DATA_FOLDER = 'Magic Card Binder';
 app.setName(APP_NAME);
-app.setPath('userData', path.join(app.getPath('appData'), APP_NAME));
+app.setPath('userData', path.join(app.getPath('appData'), DATA_FOLDER));
+if (process.platform === 'win32') app.setAppUserModelId('BinderShelf');
 
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) app.quit();
@@ -93,8 +98,9 @@ app.on('before-quit', () => {
 
 // ---------- Helpers ----------
 
+/** Pounds per euro and per US dollar (Lorcana and most Yu-Gi-Oh! prices are in dollars). */
 function rate() {
-  return store.data.eurToGbp || L.DEFAULT_EUR_TO_GBP;
+  return { EUR: store.data.eurToGbp || L.DEFAULT_EUR_TO_GBP, USD: store.data.usdToGbp || L.DEFAULT_USD_TO_GBP };
 }
 
 function imageFileUrl(entry) {
@@ -117,7 +123,7 @@ function getState() {
     entries: d.entries.map((e) => ({ ...e, localImage: imageFileUrl(e), localPhoto: photoFileUrl(e) })),
     locations: d.locations,
     rate: rate(),
-    rateIsDefault: !d.eurToGbp,
+    rateIsDefault: !d.eurToGbp || !d.usdToGbp,
     rateUpdatedAt: d.rateUpdatedAt,
     pricesUpdatedAt: d.pricesUpdatedAt,
   };
@@ -127,10 +133,18 @@ function safeFileName(id) {
   return String(id).replace(/[^a-zA-Z0-9-]/g, '');
 }
 
+function imageFileName(details) {
+  const game = L.gameOf(details);
+  const ext = (/\.(jpe?g|png|webp|avif)(\?|$)/i.exec(details.imageUrl || '') || [])[1] || 'jpg';
+  if (game === 'pokemon') return 'pokemon-' + safeFileName(details.pokemonId) + '.webp';
+  // Every printing of a Yu-Gi-Oh! card has the same picture, so keep one per card.
+  if (game === 'yugioh') return 'yugioh-' + safeFileName(details.ygoId) + '.' + ext.toLowerCase();
+  if (game === 'lorcana') return 'lorcana-' + safeFileName(details.cardId) + '.' + ext.toLowerCase();
+  return safeFileName(details.scryfallId) + '.jpg';
+}
+
 async function cacheImage(details) {
-  const file = L.gameOf(details) === 'pokemon'
-    ? 'pokemon-' + safeFileName(details.pokemonId) + '.webp'
-    : safeFileName(details.scryfallId) + '.jpg';
+  const file = imageFileName(details);
   const p = path.join(store.imagesDir, file);
   if (fs.existsSync(p)) return file;
   if (!details.imageUrl) return null;
@@ -159,15 +173,18 @@ function dataUrlToBuffer(dataUrl) {
 async function updateRate() {
   // European Central Bank reference rate, free and without sign-up.
   try {
-    const res = await fetch('https://api.frankfurter.dev/v1/latest?base=EUR&symbols=GBP', {
+    const res = await fetch('https://api.frankfurter.dev/v1/latest?base=EUR&symbols=GBP,USD', {
       headers: { 'User-Agent': 'MagicCardBinder/0.1', Accept: 'application/json' },
       signal: AbortSignal.timeout(15000),
     });
     if (!res.ok) return false;
     const json = await res.json();
     const r = json && json.rates && Number(json.rates.GBP);
+    const usd = json && json.rates && Number(json.rates.USD);
     if (r > 0.3 && r < 3) {
       store.data.eurToGbp = r;
+      // Pounds per dollar = pounds per euro ÷ dollars per euro.
+      if (usd > 0.3 && usd < 3) store.data.usdToGbp = r / usd;
       store.data.rateUpdatedAt = new Date().toISOString();
       return true;
     }
@@ -184,32 +201,61 @@ function refreshPrices() {
     await updateRate();
     const entries = store.data.entries;
     const byKey = new Map();
-    // Magic: Scryfall, 75 cards per request.
-    const mtgIds = [...new Set(entries.filter((e) => L.gameOf(e) === 'mtg').map((e) => e.scryfallId))];
-    if (mtgIds.length) {
-      for (const c of await scryfall.collection(mtgIds)) {
-        const d = L.cardDetailsFromScryfall(c);
-        byKey.set(L.cardKey(d), d);
+    const ofGame = (g) => entries.filter((e) => L.gameOf(e) === g);
+    // One service at a time; if one can't be reached, the others still refresh.
+    const jobs = {
+      // Magic: Scryfall, 75 cards per request.
+      mtg: async (list) => {
+        const ids = [...new Set(list.map((e) => e.scryfallId))];
+        for (const c of await scryfall.collection(ids)) {
+          const d = L.cardDetailsFromScryfall(c);
+          byKey.set(L.cardKey(d), d);
+        }
+      },
+      // Pokémon: TCGdex, one card at a time (it has no batch lookup), spaced out.
+      pokemon: async (list) => {
+        for (const id of [...new Set(list.map((e) => e.pokemonId))]) {
+          const d = await pokemon.card(id);
+          if (d) byKey.set(L.cardKey(d), d);
+        }
+      },
+      yugioh: async (list) => {
+        for (const [k, d] of await yugioh.refresh(list)) byKey.set(k, d);
+      },
+      lorcana: async (list) => {
+        for (const [k, d] of await lorcana.refresh(list)) byKey.set(k, d);
+      },
+    };
+    let firstError = null;
+    let anyDone = false;
+    const failed = [];
+    for (const [game, job] of Object.entries(jobs)) {
+      const list = ofGame(game);
+      if (!list.length) continue;
+      try {
+        await job(list);
+        anyDone = true;
+      } catch (err) {
+        console.error('refresh', game, err);
+        firstError = firstError || err;
+        failed.push(L.GAMES[game]);
       }
     }
-    // Pokémon: TCGdex, one card at a time (it has no batch lookup), spaced out.
-    const pkIds = [...new Set(entries.filter((e) => L.gameOf(e) === 'pokemon').map((e) => e.pokemonId))];
-    for (const id of pkIds) {
-      const d = await pokemon.card(id);
-      if (d) byKey.set(L.cardKey(d), d);
-    }
+    if (firstError && !anyDone) throw firstError;
     const now = new Date().toISOString();
     for (const e of entries) {
       const fresh = byKey.get(L.cardKey(e));
       if (!fresh) continue;
-      e.priceEur = fresh.priceEur;
-      e.priceEurFoil = fresh.priceEurFoil;
+      for (const k of ['priceCurrency', 'priceEur', 'priceEurFoil', 'priceUsd', 'priceUsdFoil']) {
+        if (fresh[k] !== undefined) e[k] = fresh[k];
+      }
       e.priceUpdatedAt = now;
       if (!e.imageFile) e.imageFile = await cacheImage(fresh);
     }
-    store.data.pricesUpdatedAt = now;
+    // Only say prices are up to date when every service answered.
+    if (!firstError) store.data.pricesUpdatedAt = now;
     store.save();
-    return getState();
+    return { ...getState(), refreshFailed: failed };
   })();
   refreshing.finally(() => {
     refreshing = null;
@@ -233,21 +279,22 @@ function handle(channel, fn) {
 
 handle('state:get', () => getState());
 
-// Each lookup takes the game: 'mtg' (Scryfall) or 'pokemon' (TCGdex).
+// Each lookup takes the game: 'mtg' (Scryfall), 'pokemon' (TCGdex), 'yugioh' (YGOPRODeck) or 'lorcana' (Lorcast).
+const otherGames = { pokemon, yugioh, lorcana };
 
-handle('cards:autocomplete', (text, game) => (game === 'pokemon' ? pokemon.autocomplete(text) : scryfall.autocomplete(text)));
+handle('cards:autocomplete', (text, game) => (otherGames[game] ? otherGames[game].autocomplete(text) : scryfall.autocomplete(text)));
 
 handle('cards:named', async (name, game) => {
-  if (game === 'pokemon') {
-    const n = await pokemon.closestName(name);
-    return n ? { game: 'pokemon', name: n } : null;
+  if (otherGames[game]) {
+    const n = await otherGames[game].closestName(name);
+    return n ? { game, name: n } : null;
   }
   const c = await scryfall.namedFuzzy(name);
   return c ? L.cardDetailsFromScryfall(c) : null;
 });
 
 handle('cards:printings', async (name, game) =>
-  game === 'pokemon' ? pokemon.printings(name) : (await scryfall.printings(name)).map(L.cardDetailsFromScryfall));
+  otherGames[game] ? otherGames[game].printings(name) : (await scryfall.printings(name)).map(L.cardDetailsFromScryfall));
 
 // Full details and price of one Pokémon printing (the printings list only has short details).
 handle('cards:details', (id) => pokemon.card(id));
@@ -265,6 +312,21 @@ handle('cards:identify', async (images, game) => {
     const read = { name, set: num.set, number: num.number, total: num.total };
     const judged = await pokemon.identify(read);
     return { read, confidence: judged.confidence, best: judged.best, candidates: judged.candidates };
+  }
+  if (game === 'yugioh') {
+    const read = {
+      name: L.parseNameLine(texts.top) || '',
+      code: L.parseYugiohCode(texts.bottom) || L.parseYugiohCode(texts.full),
+    };
+    const judged = await yugioh.identify(read);
+    return { read, ...judged };
+  }
+  if (game === 'lorcana') {
+    let num = L.parseLorcanaNumber(texts.bottom);
+    if (!num.number) num = L.parseLorcanaNumber(texts.full);
+    const read = { name: L.parseNameLine(texts.top) || '', set: num.set, number: num.number, total: num.total };
+    const judged = await lorcana.identify(read);
+    return { read, ...judged };
   }
   const name = L.parseNameLine(texts.top) || L.parseNameLine(texts.full);
   let sn = L.parseSetAndNumber(texts.bottom);
@@ -322,12 +384,14 @@ handle('collection:add', async (draft, increaseId) => {
   } else {
     const now = new Date().toISOString();
     const game = L.gameOf(draft);
-    if (game === 'pokemon' ? !draft.pokemonId : !draft.scryfallId) throw new Error('Pick a printing first.');
+    if (!L.printingId(draft)) throw new Error('Pick a printing first.');
     const entry = {
       id: crypto.randomUUID(),
       game,
       scryfallId: game === 'mtg' ? draft.scryfallId : undefined,
       pokemonId: game === 'pokemon' ? draft.pokemonId : undefined,
+      cardId: game === 'yugioh' || game === 'lorcana' ? draft.cardId : undefined,
+      ygoId: game === 'yugioh' ? draft.ygoId : undefined,
       name: draft.name,
       set: draft.set,
       setName: draft.setName,
@@ -338,8 +402,11 @@ handle('collection:add', async (draft, increaseId) => {
       typeLine: draft.typeLine || '',
       imageUrl: draft.imageUrl,
       scryfallUri: draft.scryfallUri || '',
+      priceCurrency: L.priceCurrency(draft),
       priceEur: draft.priceEur,
       priceEurFoil: draft.priceEurFoil,
+      priceUsd: draft.priceUsd,
+      priceUsdFoil: draft.priceUsdFoil,
       priceUpdatedAt: now,
       quantity: Math.max(1, Number(draft.quantity) || 1),
       condition: draft.condition || L.CONDITIONS[0],
@@ -405,7 +472,7 @@ handle('export:csv', async () => {
   const day = new Date().toISOString().slice(0, 10);
   const { canceled, filePath } = await dialog.showSaveDialog(win, {
     title: 'Export my collection',
-    defaultPath: path.join(app.getPath('documents'), 'Magic Card Binder ' + day + '.csv'),
+    defaultPath: path.join(app.getPath('documents'), APP_NAME + ' ' + day + '.csv'),
     filters: [{ name: 'Spreadsheet (opens in Excel)', extensions: ['csv'] }],
   });
   if (canceled || !filePath) return null;

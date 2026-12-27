@@ -4,16 +4,20 @@
     <meta charset="utf-8" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' file: data: blob: https://cards.scryfall.io https://*.scryfall.io https://assets.tcgdex.net; media-src 'self' blob: mediastream:; connect-src 'none'"
+      content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' file: data: blob: https://cards.scryfall.io https://*.scryfall.io https://assets.tcgdex.net https://images.ygoprodeck.com https://cards.lorcast.io; media-src 'self' blob: mediastream:; connect-src 'none'"
     />
-    <title>Magic Card Binder</title>
+    <title>Binder Shelf</title>
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
     <header class="topbar">
-      <div class="brand">Magic Card Binder</div>
+      <div class="brand">
+        <img class="brand-icon" src="../../assets/generated/icon.png" alt="" />
+        <span>Binder Shelf</span>
+      </div>
       <nav class="tabs" role="tablist">
-        <button class="tab active" data-view="cards" role="tab">My cards</button>
+        <button class="tab active" data-view="binders" role="tab">My binders</button>
+        <button class="tab" data-view="cards" role="tab">All cards</button>
         <button class="tab" data-view="add" role="tab">Add cards</button>
         <button class="tab" data-view="values" role="tab">Values</button>
       </nav>
@@ -33,14 +37,61 @@
 
     <div id="message" class="message hidden" role="status"></div>
 
-    <!-- My cards -->
-    <main id="view-cards" class="view">
+    <!-- My binders: the shelf, and one binder opened -->
+    <main id="view-binders" class="view">
+      <section id="shelf">
+        <h1 class="shelf-title">My binders</h1>
+        <p class="muted shelf-sub">Pick a binder to open it.</p>
+        <div id="binder-shelf" class="binder-shelf"></div>
+      </section>
+
+      <section id="binder-open" class="binder-open hidden">
+        <div class="binder-head">
+          <button id="btn-close-binder" class="btn big">← Back to the shelf</button>
+          <div class="binder-title">
+            <h1 id="binder-name"></h1>
+            <div id="binder-stats" class="muted"></div>
+          </div>
+          <span class="spacer"></span>
+          <button id="btn-binder-add" class="btn primary big">Add cards to this binder</button>
+        </div>
+        <div class="filters">
+          <input id="b-text" type="search" placeholder="Search this binder…" />
+          <select id="b-colour"></select>
+          <select id="b-location"></select>
+          <select id="b-sort">
+            <option value="set">In binder order (set and number)</option>
+            <option value="price-desc">Price: highest first</option>
+            <option value="price-asc">Price: lowest first</option>
+            <option value="name">Name</option>
+            <option value="newest">Recently added</option>
+          </select>
+        </div>
+        <div id="binder-book" class="binder-book">
+          <div id="binder-spread" class="binder-spread"></div>
+          <div class="binder-nav">
+            <button id="b-prev" class="btn big">‹ Previous page</button>
+            <span id="b-page" class="muted"></span>
+            <button id="b-next" class="btn big">Next page ›</button>
+          </div>
+        </div>
+        <div id="binder-empty" class="empty hidden">
+          <p id="binder-empty-text">This binder is empty.</p>
+          <button id="btn-binder-add-empty" class="btn primary big">Add your first card</button>
+        </div>
+      </section>
+    </main>
+
+    <!-- All cards -->
+    <main id="view-cards" class="view hidden">
       <div class="filters">
         <input id="f-text" type="search" placeholder="Search my cards…" />
         <select id="f-game">
-          <option value="">Magic and Pokémon</option>
+          <option value="">All games</option>
           <option value="mtg">Magic only</option>
           <option value="pokemon">Pokémon only</option>
+          <option value="yugioh">Yu-Gi-Oh! only</option>
+          <option value="lorcana">Lorcana only</option>
         </select>
         <select id="f-colour"><option value="">All colours and types</option></select>
         <select id="f-set"><option value="">All sets</option></select>
@@ -50,12 +101,13 @@
           <option value="price-asc">Price: lowest first</option>
           <option value="name">Name</option>
           <option value="newest">Recently added</option>
+          <option value="set">Set and number</option>
         </select>
       </div>
       <div id="cards-count" class="muted"></div>
       <div id="card-grid" class="card-grid"></div>
       <div id="cards-empty" class="empty hidden">
-        <p>Your binder is empty.</p>
+        <p>You haven't added any cards yet.</p>
         <button class="btn primary big" data-goto="add">Add your first card</button>
       </div>
     </main>
@@ -66,6 +118,8 @@
         <span class="game-picker-label">Which cards?</span>
         <button class="game-option" data-game="mtg" role="radio">Magic</button>
         <button class="game-option" data-game="pokemon" role="radio">Pokémon</button>
+        <button class="game-option" data-game="yugioh" role="radio">Yu-Gi-Oh!</button>
+        <button class="game-option" data-game="lorcana" role="radio">Lorcana</button>
       </div>
       <div class="add-choices">
         <button class="choice" id="choose-camera">
@@ -195,7 +249,7 @@
       </form>
     </main>
 
-    <footer class="footer">Magic card details, pictures and prices from Scryfall. Pokémon card details, pictures and Cardmarket prices from TCGdex. Prices are estimates, not offers to buy or sell.</footer>
+    <footer class="footer">Magic card details, pictures and prices from Scryfall. Pokémon card details, pictures and Cardmarket prices from TCGdex. Yu-Gi-Oh! card details, pictures and prices from YGOPRODeck. Lorcana card details, pictures and TCGplayer prices from Lorcast. Prices are estimates, not offers to buy or sell.</footer>
 
     <!-- Edit a card -->
     <dialog id="edit-dialog">

@@ -1,4 +1,4 @@
-// Draws the app icon (two stacked cards on a purple tile) and writes
+// Draws the Binder Shelf icon (a ring binder with four coloured card pockets on a purple tile) and writes
 // assets/generated/icon.png and assets/generated/icon.ico. No extra packages needed.
 'use strict';
 
@@ -44,15 +44,26 @@ function draw(size) {
       };
       // Tile
       layer(roundRect(x, y, 0.5, 0.5, 0.94, 0.94, 0.2, 0), mix([74, 44, 120], [32, 20, 58], y));
-      // Back card
-      layer(roundRect(x, y, 0.42, 0.5, 0.42, 0.6, 0.05, -0.22), [150, 105, 35]);
-      // Front card: gold border, dark face, gold gem
-      const ang = 0.12;
-      layer(roundRect(x, y, 0.56, 0.52, 0.44, 0.62, 0.05, ang), [236, 186, 80]);
-      layer(roundRect(x, y, 0.56, 0.52, 0.36, 0.54, 0.03, ang), [40, 28, 62]);
-      const gx = Math.abs(x - 0.56) + Math.abs(y - 0.52);
-      layer(gx - 0.12, [236, 186, 80]);
-      layer(gx - 0.06, [255, 232, 160]);
+      // Binder: gold edge, dark cover, darker spine on the left
+      layer(roundRect(x, y, 0.53, 0.5, 0.7, 0.8, 0.06, 0), [236, 186, 80]);
+      layer(roundRect(x, y, 0.53, 0.5, 0.64, 0.74, 0.04, 0), [36, 26, 56]);
+      layer(roundRect(x, y, 0.255, 0.5, 0.11, 0.74, 0.03, 0), [22, 16, 36]);
+      // Three rings on the spine
+      for (const ry of [0.27, 0.5, 0.73]) {
+        const d = Math.hypot(x - 0.255, y - ry);
+        layer(Math.abs(d - 0.04) - 0.014, [214, 218, 226]);
+      }
+      // Four card pockets, one colour per game: Magic gold, Pokémon red, Yu-Gi-Oh! purple, Lorcana blue
+      const pockets = [
+        [0.46, 0.33, [226, 176, 74]],
+        [0.68, 0.33, [222, 58, 46]],
+        [0.46, 0.67, [140, 92, 200]],
+        [0.68, 0.67, [70, 120, 210]],
+      ];
+      for (const [px, py, c] of pockets) {
+        layer(roundRect(x, y, px, py, 0.17, 0.24, 0.025, 0), c);
+        layer(roundRect(x, y, px, py, 0.12, 0.19, 0.015, 0), mix(c, [255, 255, 255], 0.35));
+      }
       const k = (j * size + i) * 4;
       // Colours were mixed onto black, so un-premultiply.
       const a = Math.max(alpha, 1e-6);

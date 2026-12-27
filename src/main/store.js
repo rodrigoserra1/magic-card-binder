@@ -1,5 +1,6 @@
 // Keeps the collection in one file on this computer:
 //   %APPDATA%\Magic Card Binder\collection.json
+// (the app's first name; kept after the rename to Binder Shelf so nothing is lost)
 // with card pictures in "card-images" and the owner's photos in "photos" next to it.
 // The folder name never changes between versions, so updates keep everything.
 'use strict';
