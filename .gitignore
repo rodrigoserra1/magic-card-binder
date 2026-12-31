@@ -20,3 +20,5 @@ node_modules/
 
 # Icon is drawn by scripts/make-icon.js at build time
 assets/generated/
+# Provided by Sparkcord for each build
+.switchboard/icon.ico

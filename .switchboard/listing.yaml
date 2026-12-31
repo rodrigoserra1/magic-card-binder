@@ -2,9 +2,9 @@ apiVersion: switchboard/v1
 kind: Listing
 spec:
   name: Binder Shelf
-  summary: Keep your Magic, Pokémon, Yu-Gi-Oh! and Lorcana cards in binders on your Windows PC and see roughly what they're worth in pounds.
+  summary: Keep cards from seven games, like Magic, Pokémon and Yu-Gi-Oh!, in binders on your Windows PC and see roughly what they're worth.
   about: Each game gets its own binder on a shelf that you open and flick through page by page. Add cards by holding them up to your camera, uploading photos or typing the name, and check the match before anything is saved. The app shows large card pictures, estimated prices in pounds and what each game, deck or binder is worth. Your collection stays on your computer and still opens without internet, using the last saved prices.
-  audience: "People who collect Magic: The Gathering, Pokémon, Yu-Gi-Oh! or Disney Lorcana cards and want a simple list of what they own and its rough value."
+  audience: "People who collect Magic: The Gathering, Pokémon, Yu-Gi-Oh!, Disney Lorcana, One Piece, Star Wars: Unlimited or Flesh and Blood cards and want a simple list of what they own and its rough value."
   category: fun
   tags:
     - magic-the-gathering
@@ -18,18 +18,18 @@ spec:
   features:
     - A shelf with one binder per game, each showing how many cards it holds, what they're worth and your best card on the cover
     - Open a binder to flick through your cards nine to a page, two pages side by side
-    - Add cards with your computer's camera, by uploading one or more photos, or by typing the name and picking the exact set and number
-    - The card name, set and number are read from the photo on your own computer, with no paid service
+    - Add cards with your computer's camera, by uploading one or more photos, or by typing the name and picking the exact set and number; photos are read on your own computer, with no paid service
     - See the best match with its official picture, or a few possible matches when the app isn't sure, and confirm before saving
-    - Save quantity, condition, language, foil (or reverse holo for Pokémon) and which deck or binder each card is in
-    - Get offered to increase the quantity when you add a card you already have
-    - Estimated prices in pounds, converted from euros or US dollars, with the date they were last updated and a Refresh prices button
-    - See the total value, the value of each game, your most valuable cards and the value of each deck or binder
+    - Save quantity, condition, language, foil (or reverse holo for Pokémon) and which deck or binder each card is in, and get offered to increase the quantity when you add a card you already have
+    - Estimated prices in pounds, converted from euros or US dollars, with the date they were last updated and a Refresh prices button (Flesh and Blood cards show No price, as there is no free price source)
+    - See the total value, the value of each game, your most valuable cards and the value of each deck or binder, plus which cards went up or down in price since the refresh before
     - Search, filter by game, colour or type, set or deck, and sort by price
+    - "Shop: look up any card, see every printing with its estimated price and how many you already have, and open Cardmarket, eBay UK or TCGplayer in your web browser to buy it there"
+    - Keep a wishlist of cards you want, with how many and their estimated total cost
     - Export your whole collection to a spreadsheet file that opens in Excel
     - Works without internet using the last saved prices
   needs:
     - A Windows PC
     - An internet connection to find new cards and update prices
     - A webcam if you want to add cards with the camera
-  whatsNew: Magic Card Binder is now called Binder Shelf. You can now add Yu-Gi-Oh! and Disney Lorcana cards as well as Magic and Pokémon. The new My binders screen shows one binder per game that you open and turn page by page, and you can add cards straight into the binder you have open. The old My cards tab is now All cards, and Values also shows what each game's cards are worth. Your existing collection carries over as it is.
+  whatsNew: "You can now add One Piece, Star Wars: Unlimited and Flesh and Blood cards, so there are seven binders on the shelf. Flesh and Blood cards show No price, because there is no free price source for them. The new Shop tab finds any card, shows its estimated price and how many you have, and opens Cardmarket, eBay UK or TCGplayer in your web browser to buy it there. You can keep a wishlist of cards you want, and add to it from a card's details too. Values now also shows which cards went up or down in price since the refresh before. Your existing collection carries over as it is."

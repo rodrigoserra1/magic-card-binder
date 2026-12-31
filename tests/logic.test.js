@@ -345,3 +345,209 @@ test('every game is recognised and unknown games count as Magic', () => {
   assert.equal(L.gameOf({ game: 'toString' }), 'mtg');
   assert.equal(L.gameOf({}), 'mtg');
 });
+
+// ---------- Shops and wishlist ----------
+
+test('shop links search each shop for the card, for the right game', () => {
+  const links = L.shopLinks({ game: 'pokemon', name: 'Charizard VMAX', setName: 'Darkness Ablaze', collectorNumber: '20', setTotal: '189' });
+  assert.deepEqual(links.map((l) => l.label), ['Cardmarket', 'eBay UK', 'TCGplayer']);
+  assert.equal(links[0].url, 'https://www.cardmarket.com/en/Pokemon/Products/Search?searchString=Charizard%20VMAX');
+  assert.equal(links[1].url, 'https://www.ebay.co.uk/sch/i.html?_nkw=' + encodeURIComponent('Charizard VMAX Darkness Ablaze 20/189 pokemon'));
+  assert.equal(links[2].url, 'https://www.tcgplayer.com/search/pokemon/product?q=Charizard%20VMAX');
+  const ygo = L.shopLinks({ game: 'yugioh', name: 'Dark Magician', setName: 'Legend of Blue Eyes', collectorNumber: 'LOB-005' });
+  assert.match(ygo[0].url, /\/en\/YuGiOh\//);
+  assert.equal(ygo[1].url, 'https://www.ebay.co.uk/sch/i.html?_nkw=' + encodeURIComponent('Dark Magician LOB-005 yugioh'));
+  assert.match(L.shopLinks({ game: 'lorcana', name: 'Mickey Mouse - Brave Little Tailor' })[2].url, /\/search\/lorcana-tcg\/product\?q=Mickey%20Mouse%20-%20Brave/);
+  assert.match(L.shopLinks({ name: 'Ach, Hans & Run!' })[0].url, /\/en\/Magic\/.*searchString=Ach%2C%20Hans%20%26%20Run!$/);
+  assert.deepEqual(L.shopLinks({ name: '' }), []);
+});
+
+test('only the listed shops can be opened', () => {
+  assert.ok(L.isShopUrl('https://www.cardmarket.com/en/Magic/Products/Search?searchString=x'));
+  assert.ok(L.isShopUrl('https://www.ebay.co.uk/sch/i.html?_nkw=x'));
+  assert.ok(!L.isShopUrl('http://www.ebay.co.uk/sch/i.html'));
+  assert.ok(!L.isShopUrl('https://www.ebay.co.uk.example.com/'));
+  assert.ok(!L.isShopUrl('file:///C:/Windows'));
+  assert.ok(!L.isShopUrl('not a link'));
+});
+
+test('wishlist knows the same printing, and how many you already own', () => {
+  const wish = [{ game: 'mtg', scryfallId: 'a', foil: false }];
+  assert.ok(L.findWish(wish, { game: 'mtg', scryfallId: 'a' }));
+  assert.equal(L.findWish(wish, { game: 'mtg', scryfallId: 'a', foil: true }), null);
+  assert.equal(L.findWish(wish, { game: 'pokemon', pokemonId: 'a' }), null);
+  const entries = [
+    { game: 'mtg', scryfallId: 'a', quantity: 2 },
+    { game: 'mtg', scryfallId: 'a', quantity: 1, foil: true },
+    { game: 'mtg', scryfallId: 'b', quantity: 4 },
+  ];
+  assert.equal(L.ownedCount(entries, { game: 'mtg', scryfallId: 'a' }), 3);
+  assert.equal(L.ownedCount(entries, { game: 'mtg', scryfallId: 'z' }), 0);
+});
+
+// ---------- Price changes ----------
+
+test('the previous price keeps only the price details', () => {
+  const s = L.priceSnapshot({ name: 'X', priceCurrency: 'USD', priceUsd: 2, priceUsdFoil: null, quantity: 3 });
+  assert.deepEqual(s, { priceCurrency: 'USD', priceUsd: 2, priceUsdFoil: null });
+});
+
+test('price changes list the biggest risers and fallers for all your copies', () => {
+  const rate = { EUR: 0.8, USD: 0.5 };
+  const entries = [
+    { id: 'a', name: 'Up a lot', quantity: 3, priceEur: '15', prevPrices: { priceEur: '10' } },
+    { id: 'b', name: 'Up a bit', quantity: 1, priceEur: '2', prevPrices: { priceEur: '1' } },
+    { id: 'c', name: 'Down', quantity: 1, priceCurrency: 'USD', priceUsd: 4, prevPrices: { priceCurrency: 'USD', priceUsd: 10 } },
+    { id: 'd', name: 'Pennies', quantity: 1, priceEur: '1.05', prevPrices: { priceEur: '1' } },
+    { id: 'e', name: 'No price now', quantity: 1, priceEur: null, prevPrices: { priceEur: '5' } },
+    { id: 'f', name: 'Never refreshed', quantity: 1, priceEur: '9' },
+    { id: 'g', name: 'Foil', quantity: 1, foil: true, priceEur: '1', priceEurFoil: '6', prevPrices: { priceEur: '1', priceEurFoil: '5' } },
+  ];
+  const ch = L.priceChanges(entries, rate);
+  assert.deepEqual(ch.risers.map((c) => c.entry.id), ['a', 'b', 'g']);
+  assert.equal(ch.risers[0].diffTotal, 12); // 3 copies × €5 × 0.8
+  assert.equal(ch.risers[0].diffEach, 4);
+  assert.equal(ch.risers[0].percent, 50);
+  assert.equal(ch.risers[0].oldGbp, 8);
+  assert.equal(ch.risers[0].newGbp, 12);
+  assert.deepEqual(ch.fallers.map((c) => c.entry.id), ['c']);
+  assert.equal(ch.fallers[0].diffTotal, -3); // $6 × 0.5
+  assert.equal(ch.fallers[0].percent, -60);
+  // a, b, c, d and g could be compared; e has no price now and f has nothing to compare with.
+  assert.equal(ch.compared, 5);
+  assert.equal(ch.change, 12 + 0.8 - 3 + 0.04 + 0.8);
+});
+
+test('a card whose price moved to another currency is not compared', () => {
+  const ch = L.priceChanges([{ quantity: 1, priceCurrency: 'USD', priceUsd: 5, prevPrices: { priceEur: '1' } }], { EUR: 0.8, USD: 0.5 });
+  assert.equal(ch.compared, 0);
+  assert.equal(ch.risers.length, 0);
+});
+
+// ---------- One Piece, Star Wars Unlimited and Flesh and Blood ----------
+
+test('One Piece printings keep the code, the version and a dollar price', () => {
+  const base = {
+    card_name: 'Nami', set_name: 'Romance Dawn', set_id: 'OP-01', card_set_id: 'OP01-016', rarity: 'R',
+    card_color: 'Red', card_type: 'Character', sub_types: 'Straw Hat Crew', market_price: 2.83,
+    card_image_id: 'OP01-016', card_image: 'https://optcgapi.com/media/static/Card_Images/OP01-016.jpg',
+  };
+  const n = L.cardDetailsFromOptcg(base);
+  assert.equal(n.game, 'onepiece');
+  assert.equal(n.name, 'Nami');
+  assert.equal(n.collectorNumber, 'OP01-016');
+  assert.equal(n.cardId, 'OP01-016|OP01-016');
+  assert.deepEqual(n.colors, ['Red']);
+  assert.equal(L.unitPriceGbp(n, { EUR: 0.85, USD: 0.5 }), 1.42);
+  const p = L.cardDetailsFromOptcg({ ...base, card_name: 'Nami (Parallel)', card_image_id: 'OP01-016_p1', market_price: 0, card_color: 'Blue Purple' });
+  assert.equal(p.name, 'Nami');
+  assert.equal(p.rarity, 'R · Parallel');
+  assert.notEqual(p.cardId, n.cardId);
+  assert.equal(p.priceUsd, null); // 0 means no price
+  assert.deepEqual(p.colors, ['Blue', 'Purple']);
+  // "(001)" is numbering, not a version.
+  assert.equal(L.cardDetailsFromOptcg({ ...base, card_name: 'Monkey.D.Luffy (001)' }).rarity, 'R');
+});
+
+test('the saved Flesh and Blood list keeps only what the app needs', () => {
+  const { slim } = require('../src/main/fab.js');
+  const out = slim(
+    [
+      { name: 'Snatch', color: 'Red', types: ['Generic'], functional_text: 'long text', printings: [{ unique_id: 'u1', id: 'WTR163', set_id: 'WTR', foiling: 'S', rarity: 'C', image_url: 'https://example.test/a.png', flavor_text: 'x' }] },
+      { name: 'Broken' },
+      null,
+    ],
+    [{ id: 'wtr', name: 'Welcome to Rathe' }],
+  );
+  assert.deepEqual(out.setNames, { WTR: 'Welcome to Rathe' });
+  assert.equal(out.cards.length, 1);
+  assert.equal(out.cards[0].functional_text, undefined);
+  assert.equal(out.cards[0].printings[0].flavor_text, undefined);
+  assert.equal(out.cards[0].printings[0].id, 'WTR163');
+});
+
+test('Star Wars Unlimited printings keep the subtitle, aspects and text prices', () => {
+  const c = L.cardDetailsFromSwu({
+    Set: 'SOR', Number: '005', Name: 'Luke Skywalker', Subtitle: 'Faithful Friend', Type: 'Leader',
+    Aspects: ['Vigilance', 'Heroism'], Traits: ['FORCE', 'REBEL'], Rarity: 'Special', VariantType: 'Normal',
+    MarketPrice: '4.09', FrontArt: 'https://cdn.swu-db.com/images/cards/SOR/005.png',
+  });
+  assert.equal(c.name, 'Luke Skywalker - Faithful Friend');
+  assert.equal(c.setName, 'Spark of Rebellion');
+  assert.equal(c.cardId, 'SOR-005-Normal');
+  assert.equal(c.rarity, 'Special');
+  assert.deepEqual(c.colors, ['Vigilance', 'Heroism']);
+  assert.equal(c.priceUsd, 4.09);
+  const h = L.cardDetailsFromSwu({ Set: 'SOR', Number: '269', Name: 'Luke Skywalker', Subtitle: 'Faithful Friend', VariantType: 'Hyperspace', Rarity: 'Special', MarketPrice: '' });
+  assert.equal(h.rarity, 'Special · Hyperspace');
+  assert.equal(h.priceUsd, null);
+  assert.equal(L.cardDetailsFromSwu({ Set: 'XYZ', Number: '1', Name: 'New' }).setName, 'XYZ');
+});
+
+test('Flesh and Blood printings show the pitch colour in the name and never a price', () => {
+  const card = { name: 'Snatch', color: 'Red', types: ['Generic', 'Action', 'Attack'], type_text: 'Generic Action - Attack' };
+  const p = L.cardDetailsFromFab(card, { unique_id: 'u1', id: 'WTR163', set_id: 'WTR', edition: 'U', foiling: 'R', rarity: 'C', art_variations: [] }, { WTR: 'Welcome to Rathe' });
+  assert.equal(p.name, 'Snatch (Red)');
+  assert.equal(p.setName, 'Welcome to Rathe');
+  assert.equal(p.collectorNumber, 'WTR163');
+  assert.equal(p.rarity, 'Common · Rainbow Foil · Unlimited');
+  assert.deepEqual(p.colors, ['Red', 'Generic']);
+  assert.equal(L.unitPriceGbp(p, { EUR: 0.85, USD: 0.8 }), null);
+  const hero = L.cardDetailsFromFab({ name: 'Katsu', color: '', types: ['Ninja', 'Hero'] }, { unique_id: 'u2', id: 'WTR076', set_id: 'WTR', rarity: 'T' }, {});
+  assert.equal(hero.name, 'Katsu');
+  assert.deepEqual(hero.colors, ['Ninja']);
+});
+
+test('the new games have filters and are filtered by colour, aspect or class', () => {
+  const list = [
+    { game: 'onepiece', name: 'Nami', colors: ['Red'], quantity: 1 },
+    { game: 'swu', name: 'Luke', colors: ['Vigilance', 'Heroism'], quantity: 1 },
+    { game: 'fab', name: 'Snatch (Red)', colors: ['Red', 'Generic'], quantity: 1 },
+  ];
+  const rate = { EUR: 0.85, USD: 0.8 };
+  assert.deepEqual(L.filterEntries(list, rate, { colour: 'onepiece:Red' }).map((e) => e.name), ['Nami']);
+  assert.deepEqual(L.filterEntries(list, rate, { colour: 'swu:Heroism' }).map((e) => e.name), ['Luke']);
+  assert.deepEqual(L.filterEntries(list, rate, { colour: 'fab:Generic' }).map((e) => e.name), ['Snatch (Red)']);
+  assert.deepEqual(L.filterEntries(list, rate, { game: 'fab' }).map((e) => e.name), ['Snatch (Red)']);
+  for (const g of ['onepiece', 'swu', 'fab']) {
+    assert.ok(L.GAMES[g]);
+    assert.ok(L.GAME_COLOURS[g].options.length > 0);
+    assert.equal(L.gameOf({ game: g }), g);
+  }
+});
+
+test('reads a One Piece code, fixing letters read instead of digits', () => {
+  assert.equal(L.parseOnePieceCode('R  OP01-016  Nami'), 'OP01-016');
+  assert.equal(L.parseOnePieceCode('op0I-0l6'), 'OP01-016');
+  assert.equal(L.parseOnePieceCode('ST10 - 005'), 'ST10-005');
+  assert.equal(L.parseOnePieceCode('PRB01-001'), 'PRB01-001');
+  assert.equal(L.parseOnePieceCode('promo P-001'), 'P-001');
+  assert.equal(L.parseOnePieceCode('nothing here'), '');
+});
+
+test('reads a Star Wars Unlimited set and number', () => {
+  assert.deepEqual(L.parseSwuNumber('SOR • 005/252 • EN'), { set: 'SOR', number: '005', total: '252' });
+  assert.deepEqual(L.parseSwuNumber('12/262 SHD'), { set: 'SHD', number: '012', total: '262' });
+  assert.deepEqual(L.parseSwuNumber('no numbers'), { set: '', number: '', total: '' });
+});
+
+test('reads a Flesh and Blood code', () => {
+  assert.equal(L.parseFabCode('WTR163 Common'), 'WTR163');
+  assert.equal(L.parseFabCode('MON 15O'), 'MON150');
+  assert.equal(L.parseFabCode(''), '');
+});
+
+test('shop links work for the new games', () => {
+  const op = L.shopLinks({ game: 'onepiece', name: 'Nami', setName: 'Romance Dawn', collectorNumber: 'OP01-016' });
+  assert.match(op[0].url, /\/en\/OnePiece\//);
+  assert.equal(op[1].url, 'https://www.ebay.co.uk/sch/i.html?_nkw=' + encodeURIComponent('Nami OP01-016 one piece card'));
+  assert.match(op[2].url, /\/search\/one-piece-card-game\//);
+  assert.match(L.shopLinks({ game: 'swu', name: 'Luke Skywalker - Faithful Friend', setName: 'Spark of Rebellion', collectorNumber: '005' })[0].url, /StarWarsUnlimited/);
+  assert.match(L.shopLinks({ game: 'fab', name: 'Snatch (Red)', collectorNumber: 'WTR163' })[2].url, /flesh-and-blood-tcg/);
+});
+
+test('changes are shown with a plus or minus sign', () => {
+  assert.equal(L.formatChange(1.2), '+£1.20');
+  assert.equal(L.formatChange(-0.45), '−£0.45');
+  assert.equal(L.formatChange(0), '£0.00');
+});

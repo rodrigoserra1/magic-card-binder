@@ -21,5 +21,9 @@ contextBridge.exposeInMainWorld('binder', {
   refreshPrices: call('prices:refresh'),
   exportCsv: call('export:csv'),
   openScryfall: call('open:scryfall'),
+  openShop: call('open:shop'),
+  wishAdd: call('wishlist:add'),
+  wishUpdate: call('wishlist:update'),
+  wishRemove: call('wishlist:remove'),
   onStateChanged: (fn) => ipcRenderer.on('state-changed', () => fn()),
 });

@@ -36,6 +36,15 @@ process.on('beforeExit', () => {
 });
 
 const root = path.join(__dirname, '..');
+
+// Sparkcord may provide the app's own icon for each build. When it's there, use it for the
+// program and its window (both read assets/generated/icon.ico); otherwise keep the drawn one.
+const providedIcon = path.join(root, '.switchboard', 'icon.ico');
+if (fs.existsSync(providedIcon)) {
+  fs.mkdirSync(path.join(root, 'assets', 'generated'), { recursive: true });
+  fs.copyFileSync(providedIcon, path.join(root, 'assets', 'generated', 'icon.ico'));
+  console.log('Using the provided app icon.');
+}
 // Project folders the program doesn't need at run time.
 const skip = /^\/(tests|docs|plan|scripts|agents|out|\.switchboard|\.github|\.git|\.vscode)(\/|$)/;
 

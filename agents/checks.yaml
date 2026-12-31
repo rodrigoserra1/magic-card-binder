@@ -1,0 +1,5 @@
+apiVersion: switchboard/v1
+kind: Checks
+spec:
+  checks:
+    - { name: test, run: node --test tests/logic.test.js tests/store.test.js }

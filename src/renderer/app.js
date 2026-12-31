@@ -5,16 +5,16 @@ const api = window.binder;
 const L = Logic;
 const $ = (id) => document.getElementById(id);
 
-let state = { entries: [], locations: ['Binder'], rate: L.DEFAULT_EUR_TO_GBP, rateIsDefault: true };
+let state = { entries: [], wishlist: [], locations: ['Binder'], rate: L.DEFAULT_EUR_TO_GBP, rateIsDefault: true };
 const NEW_LOCATION = '__new__';
 
 /** The id of a printing, whichever game it's from. */
 const printingId = L.printingId;
 
-/** "#136/189" for Pokémon, "LOB-EN005" for Yu-Gi-Oh!, "#12" for the others. */
+/** "#136/189" for Pokémon, the printed code ("LOB-EN005", "OP01-016", "WTR001") where there is one, "#12" for the others. */
 function numberText(e) {
   const g = L.gameOf(e);
-  if (g === 'yugioh') return e.collectorNumber || '';
+  if (L.CODE_NUMBER_GAMES.includes(g)) return e.collectorNumber || '';
   return '#' + e.collectorNumber + (g === 'pokemon' && e.setTotal ? '/' + e.setTotal : '');
 }
 
@@ -27,7 +27,15 @@ function hasBothGames() {
   return bothGamesCache;
 }
 
-const EXAMPLES = { mtg: 'e.g. Lightning Bolt', pokemon: 'e.g. Pikachu', yugioh: 'e.g. Dark Magician', lorcana: 'e.g. Mickey Mouse' };
+const EXAMPLES = {
+  mtg: 'e.g. Lightning Bolt',
+  pokemon: 'e.g. Pikachu',
+  yugioh: 'e.g. Dark Magician',
+  lorcana: 'e.g. Mickey Mouse',
+  onepiece: 'e.g. Nami',
+  swu: 'e.g. Luke Skywalker',
+  fab: 'e.g. Snatch',
+};
 
 // ---------- Small helpers ----------
 
@@ -126,7 +134,7 @@ function watchNewLocation(select) {
 
 function goTo(view) {
   for (const t of document.querySelectorAll('.tab')) t.classList.toggle('active', t.dataset.view === view);
-  for (const v of ['binders', 'cards', 'add', 'values']) show($('view-' + v), v === view);
+  for (const v of ['binders', 'cards', 'add', 'values', 'shop']) show($('view-' + v), v === view);
   if (view !== 'add') stopCamera();
 }
 document.querySelectorAll('.tab').forEach((t) => t.addEventListener('click', () => {
@@ -142,7 +150,7 @@ function renderPriceBar() {
   const totals = L.collectionTotals(state.entries, state.rate);
   $('top-total').textContent = L.formatGbp(totals.total);
   $('price-note').textContent =
-    'Prices are estimates converted to pounds: Magic and Pokémon from euros, Yu-Gi-Oh! and Lorcana from US dollars (€1 = £' +
+    'Prices are estimates converted to pounds: Magic and Pokémon from euros, the other games from US dollars; Flesh and Blood has no free prices (€1 = £' +
     L.rateFor(state.rate, 'EUR').toFixed(4) + ', $1 = £' + L.rateFor(state.rate, 'USD').toFixed(4) + ')' +
     (state.rateIsDefault ? ' (approximate rate until the next refresh)' : '');
   $('price-updated').textContent = 'Prices last updated: ' + fmtDate(state.pricesUpdatedAt);
@@ -262,12 +270,13 @@ function openEdit(id) {
   $('e-image').src = e.localImage || '';
   $('e-name').textContent = e.name;
   const game = L.gameOf(e);
-  $('e-printing').textContent = `${L.GAMES[game]} · ${e.setName}` + (game === 'yugioh' ? '' : ` (${e.set})`) + ` · ${numberText(e)}` + (e.rarity ? ` · ${e.rarity}` : '');
+  $('e-printing').textContent = `${L.GAMES[game]} · ${e.setName}` + (L.CODE_NUMBER_GAMES.includes(game) ? '' : ` (${e.set})`) + ` · ${numberText(e)}` + (e.rarity ? ` · ${e.rarity}` : '');
   $('e-price').textContent = (e.foil ? L.foilLabel(game) + ' price: ' : 'Price: ') + priceLine(e) + ' · updated ' + fmtDate(e.priceUpdatedAt);
   $('e-quantity').value = e.quantity;
   $('e-foil').checked = !!e.foil;
   $('e-foil-label').textContent = L.foilLabel(game);
   show($('e-scryfall'), game === 'mtg' && !!e.scryfallUri);
+  $('e-shops').replaceChildren(...shopButtons(e));
   fillSelect($('e-condition'), L.CONDITIONS, e.condition);
   fillSelect($('e-language'), L.LANGUAGES, e.language);
   if (e.location && !state.locations.includes(e.location)) state.locations.push(e.location);
@@ -306,6 +315,11 @@ $('e-remove').addEventListener('click', async () => {
   message('Removed.', 'ok');
 });
 
+$('e-wish').addEventListener('click', () => {
+  const e = state.entries.find((x) => x.id === editingId);
+  if (e) addWish(e, e.foil);
+});
+
 $('e-scryfall').addEventListener('click', () => {
   const e = state.entries.find((x) => x.id === editingId);
   if (e && e.scryfallUri) api.openScryfall(e.scryfallUri);
@@ -325,6 +339,7 @@ function renderValues() {
     el('img', { class: 'card-image', src: e.localImage || '', alt: e.name }),
     el('div', { class: 'tile-name' }, e.name),
     el('div', { class: 'tile-price' }, L.formatGbp(L.unitPriceGbp(e, state.rate)) + (e.foil ? ' (' + L.foilLabel(L.gameOf(e)).toLowerCase() + ')' : '')))) : [el('p', { class: 'muted' }, 'No priced cards yet.')]));
+  renderPriceChanges();
   const rows = L.valueByLocation(state.entries, state.rate, state.locations);
   $('v-locations').replaceChildren(...rows.map((r) => el('tr', {},
     el('td', {}, el('button', { class: 'link', onclick: () => showLocation(r.name) }, r.name)),
@@ -333,6 +348,44 @@ function renderValues() {
     el('td', {}, r.copies === 0 && state.locations.includes(r.name)
       ? el('button', { class: 'btn subtle small', onclick: () => removeLocation(r.name) }, 'Remove')
       : ''))));
+}
+
+/** One card in the "Gone up" or "Gone down" list. */
+function changeRow(c) {
+  const e = c.entry;
+  const up = c.diffTotal > 0;
+  const pct = c.percent === null ? '' : ` (${up ? '+' : '−'}${Math.abs(c.percent).toLocaleString('en-GB')}%)`;
+  return el('button', { class: 'change-row', onclick: () => openEdit(e.id), title: e.name + ' · ' + e.setName },
+    el('img', { class: 'change-img', src: e.localImage || '', alt: '' }),
+    el('div', { class: 'change-text' },
+      el('div', { class: 'tile-name' }, e.name),
+      el('div', { class: 'tile-meta' }, `${L.GAMES[L.gameOf(e)]} · ${e.setName}` + (e.foil ? ' · ' + L.foilLabel(L.gameOf(e)) : '')),
+      el('div', { class: 'tile-meta' }, `${L.formatGbp(c.oldGbp)} → ${L.formatGbp(c.newGbp)} each${pct}`)),
+    el('div', { class: 'change-amount ' + (up ? 'up' : 'down') },
+      L.formatChange(c.diffTotal),
+      e.quantity > 1 ? el('div', { class: 'tile-meta' }, `for your ${e.quantity}`) : null));
+}
+
+function renderPriceChanges() {
+  const ch = L.priceChanges(state.entries, state.rate, { minGbp: 0.1, limit: 10 });
+  const any = ch.risers.length + ch.fallers.length > 0;
+  show($('v-changes'), any);
+  let text;
+  if (!ch.compared) {
+    text = state.entries.length
+      ? 'Nothing to compare yet. Changes appear after the next price refresh.'
+      : 'Add some cards to see how their prices change.';
+  } else {
+    const since = state.changesSince ? 'Since the refresh on ' + fmtDate(state.changesSince) : 'Since the last refresh';
+    text = ch.change === 0
+      ? `${since}, your collection's value hasn't changed.`
+      : `${since}, your collection went ${ch.change > 0 ? 'up' : 'down'} ${L.formatGbp(Math.abs(ch.change))}.`;
+    if (!any) text += ' No card changed by 10p or more.';
+    text += ' Changes are measured in each card\'s own currency, so exchange-rate moves are left out.';
+  }
+  $('v-change-sum').textContent = text;
+  $('v-risers').replaceChildren(...(ch.risers.length ? ch.risers.map(changeRow) : [el('p', { class: 'muted' }, 'No cards went up.')]));
+  $('v-fallers').replaceChildren(...(ch.fallers.length ? ch.fallers.map(changeRow) : [el('p', { class: 'muted' }, 'No cards went down.')]));
 }
 
 function showLocation(name) {
@@ -362,6 +415,9 @@ const BINDER_TAGLINES = {
   pokemon: 'Pokémon Trading Card Game',
   yugioh: 'Yu-Gi-Oh! Trading Card Game',
   lorcana: 'Disney Lorcana',
+  onepiece: 'One Piece Card Game',
+  swu: 'Star Wars: Unlimited',
+  fab: 'Flesh and Blood TCG',
 };
 let openGame = null; // the game whose binder is open, or null for the shelf
 let spreadIndex = 0;
@@ -498,6 +554,186 @@ window.addEventListener('resize', () => {
   resizeTimer = setTimeout(() => openGame && renderBinder(), 150);
 });
 
+// ---------- Shop: find a card, open a shop's search in the browser, keep a wishlist ----------
+
+let shopGame = L.gameOf({ game: localStorage.getItem('shopGame') });
+let shopPrintings = []; // printings found by the last search
+let shopSeq = 0;
+
+/** Buttons that open each shop's search for this card in the web browser. */
+function shopButtons(card) {
+  return L.shopLinks(card).map((s) => el('button', {
+    type: 'button',
+    class: 'btn small shop-btn shop-' + s.id,
+    title: 'Search ' + s.label + ' for this card (opens your web browser)',
+    onclick: () => call(api.openShop, s.url).catch(() => {}),
+  }, s.label + ' ↗'));
+}
+
+function estimateText(card) {
+  const normal = card.hasNonFoil === false ? null : L.unitPriceGbp({ ...card, foil: false }, state.rate);
+  const foil = card.hasFoil ? L.unitPriceGbp({ ...card, foil: true }, state.rate) : null;
+  const bits = [];
+  if (normal !== null) bits.push('Estimate ' + L.formatGbp(normal));
+  if (foil !== null) bits.push(L.foilLabel(L.gameOf(card)) + ' ' + L.formatGbp(foil));
+  return bits.length ? bits.join(' · ') : 'No price';
+}
+
+function ownedNote(card) {
+  const n = L.ownedCount(state.entries, card);
+  return n ? el('div', { class: 'owned' }, `You have ${n}`) : null;
+}
+
+/** Pokémon search results only have short details: load the price and foil versions of one. */
+async function fullPrinting(card) {
+  if (!card.brief) return card;
+  const full = await call(api.details, card.pokemonId);
+  if (!full) throw new Error('not found');
+  const i = shopPrintings.indexOf(card);
+  if (i >= 0) shopPrintings[i] = full;
+  return full;
+}
+
+function searchTile(card) {
+  const foilBox = el('input', { type: 'checkbox' });
+  const foilLabel = card.hasFoil && card.hasNonFoil !== false
+    ? el('label', { class: 'check small' }, foilBox, ' ' + L.foilLabel(L.gameOf(card)))
+    : null;
+  const priceLine = card.brief
+    ? el('button', { type: 'button', class: 'btn subtle small', onclick: () => showPriceOf(card) }, 'Show price')
+    : el('div', { class: 'tile-price' + (estimateText(card) === 'No price' ? ' none' : '') }, estimateText(card));
+  return el('div', { class: 'shop-tile' },
+    el('img', { class: 'card-image', src: card.imageUrl || '', alt: card.name, loading: 'lazy' }),
+    el('div', { class: 'tile-name' }, card.name),
+    el('div', { class: 'tile-meta' }, [card.setName, numberText(card), card.rarity].filter(Boolean).join(' · ')),
+    priceLine,
+    ownedNote(card),
+    el('div', { class: 'shop-buttons' }, ...shopButtons(card)),
+    el('div', { class: 'row tight' },
+      foilLabel,
+      el('button', { type: 'button', class: 'btn primary small', onclick: () => addWish(card, card.hasFoil && card.hasNonFoil === false ? true : foilBox.checked) }, 'Add to wishlist')));
+}
+
+async function showPriceOf(card) {
+  try {
+    await fullPrinting(card);
+    renderShopResults();
+  } catch {
+    /* message shown */
+  }
+}
+
+function renderShopResults() {
+  $('shop-results').replaceChildren(...shopPrintings.map(searchTile));
+}
+
+async function shopSearch(name, fuzzy) {
+  const mine = ++shopSeq;
+  $('shop-status').textContent = 'Looking up ' + name + '…';
+  $('shop-results').replaceChildren();
+  try {
+    let exact = name;
+    if (fuzzy) {
+      const card = await call(api.named, name, shopGame);
+      if (!card) {
+        if (mine === shopSeq) $('shop-status').textContent = `I couldn't find a ${L.GAMES[shopGame]} card called "${name}". Check the spelling or pick from the list.`;
+        return;
+      }
+      exact = card.name;
+    }
+    const printings = await call(api.printings, exact, shopGame);
+    if (mine !== shopSeq) return;
+    shopPrintings = printings;
+    $('shop-status').textContent = printings.length
+      ? `${printings.length} printing${printings.length === 1 ? '' : 's'} of ${exact}. Pick the one you want.`
+      : 'No printings found for ' + exact + '.';
+    renderShopResults();
+  } catch {
+    if (mine === shopSeq) $('shop-status').textContent = '';
+  }
+}
+
+async function addWish(card, foil) {
+  try {
+    const full = await fullPrinting(card);
+    state = await call(api.wishAdd, { ...full, foil: !!foil, quantity: 1 });
+    renderAll();
+    message(`Added ${full.name} to your wishlist.`, 'ok');
+  } catch {
+    /* message shown */
+  }
+}
+
+function wishTile(w) {
+  const each = L.unitPriceGbp(w, state.rate);
+  const qty = el('input', { type: 'number', min: '1', max: '999', value: String(w.quantity), class: 'qty-input', 'aria-label': 'How many you want' });
+  qty.addEventListener('change', async () => {
+    state = await call(api.wishUpdate, w.id, { quantity: Number(qty.value) || 1 }).catch(() => state);
+    renderAll();
+  });
+  return el('div', { class: 'shop-tile' },
+    el('img', { class: 'card-image', src: w.localImage || w.imageUrl || '', alt: w.name, loading: 'lazy' }),
+    el('div', { class: 'tile-name' }, w.name),
+    el('div', { class: 'tile-meta' }, [L.GAMES[L.gameOf(w)], w.setName, numberText(w), w.foil ? L.foilLabel(L.gameOf(w)) : ''].filter(Boolean).join(' · ')),
+    el('div', { class: 'tile-price' + (each === null ? ' none' : '') },
+      each === null ? 'No price' : L.formatGbp(each) + ' each' + (w.quantity > 1 ? ' · ' + L.formatGbp(L.totalPriceGbp(w, state.rate)) : '')),
+    ownedNote(w),
+    el('div', { class: 'shop-buttons' }, ...shopButtons(w)),
+    el('div', { class: 'row tight' },
+      el('label', { class: 'small' }, 'Want ', qty),
+      el('button', { type: 'button', class: 'btn subtle small', onclick: () => removeWish(w) }, 'Remove')));
+}
+
+async function removeWish(w) {
+  state = await call(api.wishRemove, w.id).catch(() => state);
+  renderAll();
+}
+
+function renderWishlist() {
+  const list = state.wishlist || [];
+  const totals = L.collectionTotals(list, state.rate);
+  $('wish-count').textContent = totals.copies ? '(' + totals.copies + ')' : '';
+  $('wish-total').textContent = L.formatGbp(totals.total);
+  $('wish-sub').textContent = `${totals.copies} card${totals.copies === 1 ? '' : 's'} wanted` +
+    (totals.unpriced ? ` · ${totals.unpriced} with no price` : '') + ' · prices updated ' + fmtDate(state.pricesUpdatedAt);
+  $('wish-list').replaceChildren(...list.map(wishTile));
+  show($('wish-empty'), list.length === 0);
+  // Search results show "You have N", which changes as you add cards.
+  if (shopPrintings.length && !$('view-shop').classList.contains('hidden')) renderShopResults();
+}
+
+function setShopGame(game) {
+  shopGame = L.gameOf({ game });
+  localStorage.setItem('shopGame', shopGame);
+  for (const b of document.querySelectorAll('.shop-game')) {
+    const on = b.dataset.game === shopGame;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-checked', on ? 'true' : 'false');
+  }
+  $('shop-input').placeholder = EXAMPLES[shopGame];
+}
+document.querySelectorAll('.shop-game').forEach((b) => b.addEventListener('click', () => {
+  if (b.dataset.game === shopGame) return;
+  setShopGame(b.dataset.game);
+  shopSeq++;
+  shopPrintings = [];
+  $('shop-input').value = '';
+  $('shop-status').textContent = '';
+  renderShopResults();
+  showShopPart('search');
+  $('shop-input').focus();
+}));
+setShopGame(shopGame);
+
+function showShopPart(part) {
+  show($('shop-search'), part === 'search');
+  show($('shop-wish'), part === 'wish');
+  $('shop-show-search').classList.toggle('active', part === 'search');
+  $('shop-show-wish').classList.toggle('active', part === 'wish');
+}
+$('shop-show-search').addEventListener('click', () => showShopPart('search'));
+$('shop-show-wish').addEventListener('click', () => showShopPart('wish'));
+
 function renderAll() {
   bothGamesCache = gamesInCollection().length > 1;
   renderPriceBar();
@@ -505,6 +741,7 @@ function renderAll() {
   renderFilters();
   renderCards();
   renderValues();
+  renderWishlist();
 }
 
 // ---------- Adding cards ----------
@@ -536,7 +773,7 @@ let addGame = L.gameOf({ game: localStorage.getItem('addGame') });
 function setAddGame(game, keepPanel) {
   addGame = L.gameOf({ game });
   localStorage.setItem('addGame', addGame);
-  for (const b of document.querySelectorAll('.game-option')) {
+  for (const b of document.querySelectorAll('.game-option:not(.shop-game)')) {
     const on = b.dataset.game === addGame;
     b.classList.toggle('active', on);
     b.setAttribute('aria-checked', on ? 'true' : 'false');
@@ -554,7 +791,7 @@ function setAddGame(game, keepPanel) {
     }
   }
 }
-document.querySelectorAll('.game-option').forEach((b) => b.addEventListener('click', () => setAddGame(b.dataset.game)));
+document.querySelectorAll('.game-option:not(.shop-game)').forEach((b) => b.addEventListener('click', () => setAddGame(b.dataset.game)));
 setAddGame(addGame, true);
 
 // --- Type the name ---
@@ -566,7 +803,7 @@ $('choose-type').addEventListener('click', () => {
   $('type-input').focus();
 });
 
-function wireAutocomplete(input, list, onPick) {
+function wireAutocomplete(input, list, onPick, gameOfList = () => addGame) {
   let timer;
   let seq = 0;
   input.addEventListener('input', () => {
@@ -576,7 +813,7 @@ function wireAutocomplete(input, list, onPick) {
     // Wait until typing pauses so we don't ask Scryfall on every key press.
     timer = setTimeout(async () => {
       const mine = ++seq;
-      const names = await call(api.autocomplete, text, addGame).catch(() => []);
+      const names = await call(api.autocomplete, text, gameOfList()).catch(() => []);
       if (mine !== seq) return;
       list.replaceChildren(...names.slice(0, 12).map((n) => el('li', { onclick: () => { show(list, false); onPick(n); } }, n)));
       show(list, names.length > 0);
@@ -611,6 +848,7 @@ async function pickByName(name, fuzzy) {
 
 wireAutocomplete($('type-input'), $('type-suggestions'), (n, typed) => pickByName(n, typed));
 wireAutocomplete($('retry-input'), $('retry-suggestions'), (n, typed) => pickByName(n, typed));
+wireAutocomplete($('shop-input'), $('shop-suggestions'), (n, typed) => shopSearch(n, typed), () => shopGame);
 
 // --- Upload photos ---
 
@@ -793,6 +1031,12 @@ async function identifyPhoto(dataUrl) {
     yugioh: { top: [0.04, 0.025, 0.8, 0.09], bottom: [0.4, 0.68, 0.58, 0.1] },
     // Lorcana: character name below the picture; "12/204 • EN • 1" bottom left.
     lorcana: { top: [0.04, 0.5, 0.92, 0.17], bottom: [0.0, 0.9, 0.62, 0.1] },
+    // One Piece: name in the lower band; code like "OP01-016" bottom right.
+    onepiece: { top: [0.08, 0.8, 0.84, 0.09], bottom: [0.55, 0.9, 0.45, 0.1] },
+    // Star Wars Unlimited: name at the top; "SOR • 005/252" along the bottom.
+    swu: { top: [0.08, 0.02, 0.84, 0.12], bottom: [0.0, 0.9, 1.0, 0.1] },
+    // Flesh and Blood: name at the top; code like "WTR001" at the bottom.
+    fab: { top: [0.12, 0.03, 0.76, 0.09], bottom: [0.0, 0.9, 1.0, 0.1] },
   };
   const area = AREAS[game] || AREAS.mtg;
   const images = {
@@ -891,7 +1135,8 @@ async function chooseCard(name, preferId, result) {
 function printingLabel(p) {
   const each = p.brief ? null : L.unitPriceGbp({ ...p, foil: false }, state.rate);
   const price = each !== null ? ' · ' + L.formatGbp(each) : '';
-  if (L.gameOf(p) === 'yugioh') return `${p.setName} · ${numberText(p)}${p.rarity ? ' · ' + p.rarity : ''}${price}`;
+  if (L.CODE_NUMBER_GAMES.includes(L.gameOf(p))) return `${p.setName} · ${numberText(p)}${p.rarity ? ' · ' + p.rarity : ''}${price}`;
+  if (L.gameOf(p) === 'swu') return `${p.setName} ${numberText(p)}${p.rarity ? ' · ' + p.rarity : ''}${price}`;
   return `${p.setName} (${p.set}) ${numberText(p)}${price}`;
 }
 

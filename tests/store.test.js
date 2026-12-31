@@ -9,7 +9,16 @@ test('older or damaged files are brought up to date', () => {
   const d = migrate({ entries: 'oops' });
   assert.deepEqual(d.entries, []);
   assert.deepEqual(d.locations, ['Binder']);
-  assert.equal(d.version, 2);
+  assert.equal(d.version, 3);
+  assert.deepEqual(d.wishlist, []);
+});
+
+test('collections saved before the wishlist get an empty wishlist and keep their cards', () => {
+  const d = migrate({ version: 2, entries: [{ id: '1', game: 'mtg', scryfallId: 'abc', quantity: 1 }] });
+  assert.deepEqual(d.wishlist, []);
+  assert.equal(d.entries.length, 1);
+  const kept = migrate({ version: 3, wishlist: [{ id: 'w', game: 'pokemon', pokemonId: 'swsh3-136' }] });
+  assert.equal(kept.wishlist[0].pokemonId, 'swsh3-136');
 });
 
 test('cards saved by the Magic-only version are kept and marked as Magic', () => {

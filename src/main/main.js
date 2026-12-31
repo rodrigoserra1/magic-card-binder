@@ -11,6 +11,9 @@ const scryfall = require('./scryfall.js');
 const pokemon = require('./pokemon.js');
 const yugioh = require('./yugioh.js');
 const lorcana = require('./lorcana.js');
+const onepiece = require('./onepiece.js');
+const swu = require('./swu.js');
+const fab = require('./fab.js');
 const ocr = require('./ocr.js');
 const { Store } = require('./store.js');
 
@@ -80,10 +83,11 @@ app.whenReady().then(() => {
   session.defaultSession.setPermissionCheckHandler((wc, permission) => permission === 'media');
 
   store = new Store(app.getPath('userData'));
+  fab.init(app.getPath('userData'));
   createWindow();
   // Prices change once a day at Scryfall; refresh quietly if ours are older than that.
   const last = Date.parse(store.data.pricesUpdatedAt || 0) || 0;
-  if (store.data.entries.length && Date.now() - last > DAY) {
+  if ((store.data.entries.length || store.data.wishlist.length) && Date.now() - last > DAY) {
     refreshPrices()
       .then(() => win && win.webContents.send('state-changed'))
       .catch(() => {});
@@ -121,11 +125,13 @@ function getState() {
   const d = store.data;
   return {
     entries: d.entries.map((e) => ({ ...e, localImage: imageFileUrl(e), localPhoto: photoFileUrl(e) })),
+    wishlist: d.wishlist.map((w) => ({ ...w, localImage: imageFileUrl(w) })),
     locations: d.locations,
     rate: rate(),
     rateIsDefault: !d.eurToGbp || !d.usdToGbp,
     rateUpdatedAt: d.rateUpdatedAt,
     pricesUpdatedAt: d.pricesUpdatedAt,
+    changesSince: d.changesSince || null,
   };
 }
 
@@ -139,15 +145,19 @@ function imageFileName(details) {
   if (game === 'pokemon') return 'pokemon-' + safeFileName(details.pokemonId) + '.webp';
   // Every printing of a Yu-Gi-Oh! card has the same picture, so keep one per card.
   if (game === 'yugioh') return 'yugioh-' + safeFileName(details.ygoId) + '.' + ext.toLowerCase();
+  if (game === 'mtg') return safeFileName(details.scryfallId) + '.jpg';
+  // Lorcana, One Piece, Star Wars Unlimited, Flesh and Blood: one picture per printing.
+  // The id is hashed so printings whose ids differ only by symbols never share a file.
+  const id = crypto.createHash('sha1').update(String(details.cardId)).digest('hex').slice(0, 16);
   if (game === 'lorcana') return 'lorcana-' + safeFileName(details.cardId) + '.' + ext.toLowerCase();
-  return safeFileName(details.scryfallId) + '.jpg';
+  return game + '-' + safeFileName(details.cardId).slice(0, 40) + '-' + id + '.' + ext.toLowerCase();
 }
 
 async function cacheImage(details) {
   const file = imageFileName(details);
   const p = path.join(store.imagesDir, file);
   if (fs.existsSync(p)) return file;
-  if (!details.imageUrl) return null;
+  if (!details.imageUrl || !/^https:\/\//i.test(details.imageUrl)) return null;
   try {
     fs.writeFileSync(p, await scryfall.downloadImage(details.imageUrl));
     return file;
@@ -199,7 +209,8 @@ function refreshPrices() {
   if (refreshing) return refreshing;
   refreshing = (async () => {
     await updateRate();
-    const entries = store.data.entries;
+    // Wishlist cards get fresh prices too, so you know what they cost now.
+    const entries = [...store.data.entries, ...store.data.wishlist];
     const byKey = new Map();
     const ofGame = (g) => entries.filter((e) => L.gameOf(e) === g);
     // One service at a time; if one can't be reached, the others still refresh.
@@ -225,6 +236,13 @@ function refreshPrices() {
       lorcana: async (list) => {
         for (const [k, d] of await lorcana.refresh(list)) byKey.set(k, d);
       },
+      onepiece: async (list) => {
+        for (const [k, d] of await onepiece.refresh(list)) byKey.set(k, d);
+      },
+      swu: async (list) => {
+        for (const [k, d] of await swu.refresh(list)) byKey.set(k, d);
+      },
+      // Flesh and Blood has no free price service, so there is nothing to refresh.
     };
     let firstError = null;
     let anyDone = false;
@@ -242,11 +260,16 @@ function refreshPrices() {
       }
     }
     if (firstError && !anyDone) throw firstError;
+    // The price changes compare with the refresh before this one.
+    store.data.changesSince = store.data.pricesUpdatedAt || null;
     const now = new Date().toISOString();
     for (const e of entries) {
       const fresh = byKey.get(L.cardKey(e));
       if (!fresh) continue;
-      for (const k of ['priceCurrency', 'priceEur', 'priceEurFoil', 'priceUsd', 'priceUsdFoil']) {
+      // Keep the price before this refresh, to show which cards went up or down.
+      e.prevPrices = L.priceSnapshot(e);
+      e.prevPriceAt = e.priceUpdatedAt || null;
+      for (const k of L.PRICE_FIELDS) {
         if (fresh[k] !== undefined) e[k] = fresh[k];
       }
       e.priceUpdatedAt = now;
@@ -279,8 +302,23 @@ function handle(channel, fn) {
 
 handle('state:get', () => getState());
 
-// Each lookup takes the game: 'mtg' (Scryfall), 'pokemon' (TCGdex), 'yugioh' (YGOPRODeck) or 'lorcana' (Lorcast).
-const otherGames = { pokemon, yugioh, lorcana };
+// Each lookup takes the game: 'mtg' (Scryfall), 'pokemon' (TCGdex), 'yugioh' (YGOPRODeck), 'lorcana' (Lorcast),
+// 'onepiece' (OPTCG API), 'swu' (SWU-DB) or 'fab' (The FaB Cube card list).
+const otherGames = { pokemon, yugioh, lorcana, onepiece, swu, fab };
+
+/**
+ * Flesh and Blood pictures come from hosts the window isn't allowed to load from directly,
+ * so the first few printings' pictures are saved on this computer and shown from there.
+ */
+async function withLocalPictures(list) {
+  const out = [];
+  for (const [i, p] of list.entries()) {
+    const file = i < 16 ? await cacheImage(p) : null;
+    const local = file ? pathToFileURL(path.join(store.imagesDir, file)).href : '';
+    out.push(local ? { ...p, imageUrl: local, imageUrlLarge: local, remoteImageUrl: p.imageUrl } : p);
+  }
+  return out;
+}
 
 handle('cards:autocomplete', (text, game) => (otherGames[game] ? otherGames[game].autocomplete(text) : scryfall.autocomplete(text)));
 
@@ -293,8 +331,10 @@ handle('cards:named', async (name, game) => {
   return c ? L.cardDetailsFromScryfall(c) : null;
 });
 
-handle('cards:printings', async (name, game) =>
-  otherGames[game] ? otherGames[game].printings(name) : (await scryfall.printings(name)).map(L.cardDetailsFromScryfall));
+handle('cards:printings', async (name, game) => {
+  if (game === 'fab') return withLocalPictures(await fab.printings(name));
+  return otherGames[game] ? otherGames[game].printings(name) : (await scryfall.printings(name)).map(L.cardDetailsFromScryfall);
+});
 
 // Full details and price of one Pokémon printing (the printings list only has short details).
 handle('cards:details', (id) => pokemon.card(id));
@@ -320,6 +360,23 @@ handle('cards:identify', async (images, game) => {
     };
     const judged = await yugioh.identify(read);
     return { read, ...judged };
+  }
+  if (game === 'onepiece') {
+    const read = { name: L.parseNameLine(texts.top) || '', code: L.parseOnePieceCode(texts.bottom) || L.parseOnePieceCode(texts.full) };
+    return { read, ...(await onepiece.identify(read)) };
+  }
+  if (game === 'swu') {
+    let num = L.parseSwuNumber(texts.bottom);
+    if (!num.number) num = L.parseSwuNumber(texts.full);
+    const read = { name: L.parseNameLine(texts.top) || '', set: num.set, number: num.number, total: num.total };
+    return { read, ...(await swu.identify(read)) };
+  }
+  if (game === 'fab') {
+    const read = { name: L.parseNameLine(texts.top) || '', code: L.parseFabCode(texts.bottom) || L.parseFabCode(texts.full) };
+    const judged = await fab.identify(read);
+    const candidates = await withLocalPictures(judged.candidates);
+    const best = judged.best ? candidates.find((c) => c.cardId === judged.best.cardId) || judged.best : null;
+    return { read, confidence: judged.confidence, best, candidates };
   }
   if (game === 'lorcana') {
     let num = L.parseLorcanaNumber(texts.bottom);
@@ -375,6 +432,37 @@ handle('collection:findDuplicate', (draft) => {
   return dup ? { ...dup, localImage: imageFileUrl(dup) } : null;
 });
 
+/** The details of one printing that the collection and the wishlist both keep. */
+function printingFields(draft, now) {
+  if (!draft || !L.printingId(draft)) throw new Error('Pick a printing first.');
+  const game = L.gameOf(draft);
+  return {
+    id: crypto.randomUUID(),
+    game,
+    scryfallId: game === 'mtg' ? draft.scryfallId : undefined,
+    pokemonId: game === 'pokemon' ? draft.pokemonId : undefined,
+    cardId: game === 'mtg' || game === 'pokemon' ? undefined : draft.cardId,
+    ygoId: game === 'yugioh' ? draft.ygoId : undefined,
+    name: draft.name,
+    set: draft.set,
+    setName: draft.setName,
+    setTotal: draft.setTotal || undefined,
+    collectorNumber: draft.collectorNumber,
+    rarity: draft.rarity,
+    colors: draft.colors || [],
+    typeLine: draft.typeLine || '',
+    // Flesh and Blood search results show a saved copy of the picture; keep the original address.
+    imageUrl: draft.remoteImageUrl || draft.imageUrl,
+    scryfallUri: draft.scryfallUri || '',
+    priceCurrency: L.priceCurrency(draft),
+    priceEur: draft.priceEur,
+    priceEurFoil: draft.priceEurFoil,
+    priceUsd: draft.priceUsd,
+    priceUsdFoil: draft.priceUsdFoil,
+    priceUpdatedAt: now,
+  };
+}
+
 handle('collection:add', async (draft, increaseId) => {
   if (increaseId) {
     const e = store.data.entries.find((x) => x.id === increaseId);
@@ -383,31 +471,8 @@ handle('collection:add', async (draft, increaseId) => {
     if (draft.photoFile && !e.photoFile) e.photoFile = draft.photoFile;
   } else {
     const now = new Date().toISOString();
-    const game = L.gameOf(draft);
-    if (!L.printingId(draft)) throw new Error('Pick a printing first.');
     const entry = {
-      id: crypto.randomUUID(),
-      game,
-      scryfallId: game === 'mtg' ? draft.scryfallId : undefined,
-      pokemonId: game === 'pokemon' ? draft.pokemonId : undefined,
-      cardId: game === 'yugioh' || game === 'lorcana' ? draft.cardId : undefined,
-      ygoId: game === 'yugioh' ? draft.ygoId : undefined,
-      name: draft.name,
-      set: draft.set,
-      setName: draft.setName,
-      setTotal: draft.setTotal || undefined,
-      collectorNumber: draft.collectorNumber,
-      rarity: draft.rarity,
-      colors: draft.colors || [],
-      typeLine: draft.typeLine || '',
-      imageUrl: draft.imageUrl,
-      scryfallUri: draft.scryfallUri || '',
-      priceCurrency: L.priceCurrency(draft),
-      priceEur: draft.priceEur,
-      priceEurFoil: draft.priceEurFoil,
-      priceUsd: draft.priceUsd,
-      priceUsdFoil: draft.priceUsdFoil,
-      priceUpdatedAt: now,
+      ...printingFields(draft, now),
       quantity: Math.max(1, Number(draft.quantity) || 1),
       condition: draft.condition || L.CONDITIONS[0],
       language: draft.language || 'English',
@@ -480,6 +545,49 @@ handle('export:csv', async () => {
   fs.writeFileSync(filePath, L.toCsv(sorted, rate()), 'utf8');
   shell.showItemInFolder(filePath);
   return filePath;
+});
+
+// ---------- Wishlist: cards you want to buy, kept on this computer with the collection ----------
+
+handle('wishlist:add', async (draft) => {
+  const card = { ...draft, foil: !!(draft && draft.foil) };
+  const existing = L.findWish(store.data.wishlist, card);
+  if (existing) {
+    existing.quantity += Math.max(1, Number(card.quantity) || 1);
+  } else {
+    const item = {
+      ...printingFields(card, new Date().toISOString()),
+      quantity: Math.max(1, Number(card.quantity) || 1),
+      foil: card.foil,
+      imageFile: null,
+      addedAt: new Date().toISOString(),
+    };
+    item.imageFile = await cacheImage(item);
+    store.data.wishlist.push(item);
+  }
+  store.save();
+  return getState();
+});
+
+handle('wishlist:update', (id, changes) => {
+  const w = store.data.wishlist.find((x) => x.id === id);
+  if (!w) throw new Error('That card is no longer on your wishlist.');
+  if ('quantity' in changes) w.quantity = Math.min(999, Math.max(1, Number(changes.quantity) || 1));
+  store.save();
+  return getState();
+});
+
+handle('wishlist:remove', (id) => {
+  store.data.wishlist = store.data.wishlist.filter((x) => x.id !== id);
+  store.save();
+  return getState();
+});
+
+// Opens a card shop's search page in the normal web browser. Only the shops listed in the shared logic are allowed.
+handle('open:shop', (url) => {
+  if (!L.isShopUrl(url)) throw new Error("That link isn't one of the card shops.");
+  shell.openExternal(url);
+  return true;
 });
 
 handle('open:scryfall', (url) => {

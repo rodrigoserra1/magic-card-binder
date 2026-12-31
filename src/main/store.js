@@ -9,16 +9,21 @@ const fs = require('fs');
 const path = require('path');
 
 // 1: first version (Magic only). 2: Pokémon cards added; every entry says which game it's from.
-const SCHEMA_VERSION = 2;
+// 3: wishlist of cards to buy.
+const SCHEMA_VERSION = 3;
 
 function emptyData() {
   return {
     version: SCHEMA_VERSION,
     entries: [],
+    wishlist: [],
     locations: ['Binder'],
     eurToGbp: null,
     rateUpdatedAt: null,
     pricesUpdatedAt: null,
+    // When the refresh before the last one happened: price changes are measured from then.
+    // Each card keeps its price from that refresh in "prevPrices".
+    changesSince: null,
   };
 }
 
@@ -26,6 +31,7 @@ function emptyData() {
 function migrate(data) {
   const d = { ...emptyData(), ...(data || {}) };
   if (!Array.isArray(d.entries)) d.entries = [];
+  if (!Array.isArray(d.wishlist)) d.wishlist = [];
   if (!Array.isArray(d.locations) || d.locations.length === 0) d.locations = ['Binder'];
   // Cards saved before Pokémon was added are all Magic cards.
   d.entries = d.entries.map((e) => (e && e.game ? e : { ...e, game: 'mtg' }));

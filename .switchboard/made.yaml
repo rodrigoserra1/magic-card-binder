@@ -48,7 +48,46 @@ spec:
       status: ready
       address: cards.lorcast.io
     - id: connection-10
+      name: OPTCG API
+      description: One Piece card details, pictures and prices in dollars; the whole list is downloaded at most twice a day
+      status: ready
+      address: optcgapi.com
+    - id: connection-11
+      name: SWU-DB
+      description: Star Wars Unlimited card details and prices in dollars
+      status: ready
+      address: api.swu-db.com
+    - id: connection-12
+      name: SWU-DB card pictures
+      description: Official Star Wars Unlimited card pictures
+      status: ready
+      address: cdn.swu-db.com
+    - id: connection-13
+      name: The FaB Cube card list
+      description: Flesh and Blood card details, downloaded from GitHub and kept on this computer; no prices
+      status: ready
+      address: raw.githubusercontent.com
+    - id: connection-14
+      name: Flesh and Blood card pictures
+      description: Official card pictures from the addresses in the FaB Cube list, saved on this computer when shown
+      status: ready
+    - id: connection-15
       name: Frankfurter exchange rates
       description: Euro and dollar to pound rates
       status: ready
       address: api.frankfurter.dev
+    - id: connection-16
+      name: Cardmarket
+      description: Card shop; its search page opens in your web browser when you press a Cardmarket button
+      status: ready
+      address: www.cardmarket.com
+    - id: connection-17
+      name: eBay UK
+      description: Online marketplace; its search page opens in your web browser when you press an eBay UK button
+      status: ready
+      address: www.ebay.co.uk
+    - id: connection-18
+      name: TCGplayer
+      description: Card shop; its search page opens in your web browser when you press a TCGplayer button
+      status: ready
+      address: www.tcgplayer.com
